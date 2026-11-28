@@ -1,5 +1,7 @@
 package com.inventory;
 
+import com.inventory.dao.ReportDao;
+import com.inventory.dao.UserDao;
 import com.inventory.controller.MainController;
 import com.inventory.controller.SalesController;
 import com.inventory.controller.AuthenticatedSession;
@@ -13,7 +15,10 @@ import com.inventory.model.Sale;
 import com.inventory.model.SaleItem;
 import com.inventory.service.CategoryService;
 import com.inventory.service.ProductService;
+import com.inventory.service.ReportService;
 import com.inventory.service.SaleService;
+import com.inventory.service.StockMovementService;
+import com.inventory.service.UserService;
 import javafx.application.Platform;
 import javafx.fxml.FXMLLoader;
 import javafx.scene.Node;
@@ -50,10 +55,12 @@ public final class SalesUiTest {
         AtomicReference<MainPageFixture> pageFixtureReference = new AtomicReference<>();
         AtomicReference<Throwable> failure = new AtomicReference<>();
         AtomicInteger saleServiceCalls = new AtomicInteger();
+        TestDashboardService dashboardService = new TestDashboardService(1);
 
         Platform.startup(() -> {
             try {
-                MainPageFixture pageFixture = loadSalesPage(saleServiceCalls);
+                MainPageFixture pageFixture =
+                        loadSalesPage(saleServiceCalls, dashboardService);
                 pageFixtureReference.set(pageFixture);
                 Parent mainRoot = pageFixture.mainRoot();
                 Button salesButton = (Button) mainRoot.lookup("#salesButton");
@@ -77,6 +84,10 @@ public final class SalesUiTest {
                 throw new AssertionError("Sales UI startup timed out.");
             }
             rethrowFailure(failure.get(), "Sales UI startup failed.");
+            require(dashboardService.awaitRequests(
+                            TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                            && dashboardService.requestCount() == 1,
+                    "Sales navigation uses the test DashboardService.");
 
             Parent root = rootReference.get();
             awaitFxCondition(
@@ -114,7 +125,9 @@ public final class SalesUiTest {
         System.out.println("Sales UI checks passed.");
     }
 
-    private static MainPageFixture loadSalesPage(AtomicInteger saleServiceCalls)
+    private static MainPageFixture loadSalesPage(
+            AtomicInteger saleServiceCalls,
+            TestDashboardService dashboardService)
             throws IOException {
         List<Product> products = List.of(
                 product(1, "Desk Lamp", "DL-01", "12.50", 5),
@@ -231,7 +244,11 @@ public final class SalesUiTest {
                         productService,
                         saleService,
                         saleDao,
-                        saleItemDao);
+                        saleItemDao,
+                        new UserService(new UserDao()),
+                        new ReportService(new ReportDao()),
+                        new StockMovementService(productDao, stockMovementDao),
+                        dashboardService);
             }
             throw new IllegalStateException(
                     "No controller factory is configured for "

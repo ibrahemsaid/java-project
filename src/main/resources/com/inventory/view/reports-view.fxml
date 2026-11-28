@@ -28,7 +28,7 @@
                     <DatePicker fx:id="salesStartDate"/>
                     <Label text="End"/>
                     <DatePicker fx:id="salesEndDate"/>
-                    <Button text="Apply" onAction="#refreshSales"
+                    <Button fx:id="salesApplyButton" text="Apply" onAction="#refreshSales"
                             styleClass="category-primary-button"/>
                 </HBox>
                 <HBox spacing="18.0" styleClass="summary-cards">
@@ -55,7 +55,7 @@
         <Tab text="Inventory" closable="false">
             <VBox spacing="12.0" styleClass="report-tab-content">
                 <HBox>
-                    <Button text="Refresh" onAction="#refreshInventory"
+                    <Button fx:id="inventoryRefreshButton" text="Refresh" onAction="#refreshInventory"
                             styleClass="category-secondary-button"/>
                 </HBox>
                 <TableView fx:id="inventoryTable" VBox.vgrow="ALWAYS"
@@ -69,6 +69,9 @@
                         <TableColumn fx:id="inventoryMinimumColumn" text="Minimum" prefWidth="90"/>
                         <TableColumn fx:id="inventoryStatusColumn" text="Status" prefWidth="110"/>
                     </columns>
+                    <placeholder>
+                        <Label text="No inventory data available."/>
+                    </placeholder>
                 </TableView>
                 <Label fx:id="inventoryStatusLabel" styleClass="sales-status"/>
             </VBox>
@@ -81,7 +84,7 @@
                     <DatePicker fx:id="movementStartDate"/>
                     <Label text="End"/>
                     <DatePicker fx:id="movementEndDate"/>
-                    <Button text="Apply" onAction="#refreshMovements"
+                    <Button fx:id="movementApplyButton" text="Apply" onAction="#refreshMovements"
                             styleClass="category-primary-button"/>
                 </HBox>
                 <TableView fx:id="movementTable" VBox.vgrow="ALWAYS"
@@ -98,6 +101,9 @@
                         <TableColumn fx:id="movementSaleColumn" text="Sale" prefWidth="70"/>
                         <TableColumn fx:id="movementCreatedColumn" text="Created" prefWidth="150"/>
                     </columns>
+                    <placeholder>
+                        <Label text="No stock movements match the selected period."/>
+                    </placeholder>
                 </TableView>
                 <Label fx:id="movementStatusLabel" styleClass="sales-status"/>
             </VBox>
@@ -106,7 +112,7 @@
         <Tab text="Low / Out of Stock" closable="false">
             <VBox spacing="12.0" styleClass="report-tab-content">
                 <HBox>
-                    <Button text="Refresh" onAction="#refreshLowStock"
+                    <Button fx:id="lowStockRefreshButton" text="Refresh" onAction="#refreshLowStock"
                             styleClass="category-secondary-button"/>
                 </HBox>
                 <TableView fx:id="lowStockTable" VBox.vgrow="ALWAYS"
@@ -120,6 +126,9 @@
                         <TableColumn fx:id="lowMinimumColumn" text="Minimum" prefWidth="90"/>
                         <TableColumn fx:id="lowStatusColumn" text="Status" prefWidth="110"/>
                     </columns>
+                    <placeholder>
+                        <Label text="No low or out-of-stock products."/>
+                    </placeholder>
                 </TableView>
                 <Label fx:id="lowStatusLabel" styleClass="sales-status"/>
             </VBox>

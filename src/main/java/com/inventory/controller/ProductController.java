@@ -11,7 +11,6 @@ import com.inventory.util.PaginationComponent;
 import com.inventory.util.ProductFilterComponent;
 import javafx.beans.property.ReadOnlyObjectWrapper;
 import javafx.beans.property.ReadOnlyStringWrapper;
-import javafx.concurrent.Task;
 import javafx.fxml.FXML;
 import javafx.geometry.Insets;
 import javafx.scene.control.Alert;
@@ -32,12 +31,14 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
-public class ProductController {
+public class ProductController implements DisposableController {
     private static final Logger LOGGER = Logger.getLogger(ProductController.class.getName());
     private static final String ADMIN_ROLE = "ADMIN";
 
@@ -46,7 +47,10 @@ public class ProductController {
     private final String authenticatedRole;
     private final long authenticatedUserId;
     private final AuthenticatedSession authenticatedSession;
-    private final Executor backgroundExecutor;
+    private final LatestTaskRunner<Boolean> deleteTasks;
+    private final LatestTaskRunner<List<Category>> categoryTasks;
+    private final LatestTaskRunner<PageResult> pageTasks;
+    private final LatestTaskRunner<Product> saveTasks;
 
     @FXML private TableView<Product> productTable;
     @FXML private TableColumn<Product, Number> idColumn;
@@ -75,7 +79,7 @@ public class ProductController {
             CategoryService categoryService,
             AuthenticatedSession authenticatedSession) {
         this(productService, categoryService, authenticatedSession,
-                BackgroundTaskExecutor.daemonThreads("product-management"));
+                BackgroundTaskExecutor.shared());
     }
 
     ProductController(
@@ -88,7 +92,11 @@ public class ProductController {
         this.authenticatedSession = Objects.requireNonNull(authenticatedSession);
         this.authenticatedUserId = authenticatedSession.getUserId();
         this.authenticatedRole = authenticatedSession.getRole();
-        this.backgroundExecutor = Objects.requireNonNull(backgroundExecutor);
+        Executor executor = Objects.requireNonNull(backgroundExecutor);
+        deleteTasks = new LatestTaskRunner<>(executor);
+        categoryTasks = new LatestTaskRunner<>(executor);
+        pageTasks = new LatestTaskRunner<>(executor);
+        saveTasks = new LatestTaskRunner<>(executor);
     }
 
     @FXML
@@ -239,13 +247,8 @@ public class ProductController {
         if (answer.isEmpty() || answer.get() != ButtonType.OK) {
             return;
         }
-        Task<Boolean> task = new Task<>() {
-            @Override
-            protected Boolean call() throws SQLException {
-                return productService.deleteProduct(authenticatedSession, product.getId());
-            }
-        };
-        runTask(task, deleted -> {
+        runTask(deleteTasks, () ->
+                productService.deleteProduct(authenticatedSession, product.getId()), deleted -> {
             showMessage(Alert.AlertType.INFORMATION, "Product deleted",
                     "Product '" + product.getName() + "' was deleted.");
             refreshProducts();
@@ -264,13 +267,7 @@ public class ProductController {
     }
 
     private void loadCategories() {
-        Task<List<Category>> task = new Task<>() {
-            @Override
-            protected List<Category> call() throws SQLException {
-                return categoryService.getAllCategories();
-            }
-        };
-        runTask(task, categories -> {
+        runTask(categoryTasks, categoryService::getAllCategories, categories -> {
             availableCategories = List.copyOf(categories);
             categoriesLoaded = true;
             filters.setCategories(availableCategories);
@@ -294,14 +291,8 @@ public class ProductController {
                 filters.getStockStatus());
         int requestedPageNumber = pagination.getCurrentPage();
         int pageSize = pagination.getPageSize();
-        Task<PageResult> task = new Task<>() {
-            @Override
-            protected PageResult call() throws SQLException {
-                return productService.getProductsPage(
-                        criteria, requestedPageNumber, pageSize);
-            }
-        };
-        runTask(task, page -> {
+        runTask(pageTasks, () -> productService.getProductsPage(
+                criteria, requestedPageNumber, pageSize), page -> {
             if (generation != refreshGeneration) {
                 return;
             }
@@ -383,17 +374,13 @@ public class ProductController {
                             parseDecimal(sellingPrice.getText()),
                             parseInt(quantity.getText()),
                             parseInt(minimumStock.getText()));
-            Task<Product> task = new Task<>() {
-                @Override
-                protected Product call() throws Exception {
-                    if (editMode) {
-                        productService.updateProduct(authenticatedSession, product);
-                        return product;
-                    }
-                    return productService.createProduct(authenticatedSession, product);
+            runTask(saveTasks, () -> {
+                if (editMode) {
+                    productService.updateProduct(authenticatedSession, product);
+                    return product;
                 }
-            };
-            runTask(task, saved -> {
+                return productService.createProduct(authenticatedSession, product);
+            }, saved -> {
                 showMessage(Alert.AlertType.INFORMATION,
                         editMode ? "Product updated" : "Product created",
                         editMode
@@ -461,15 +448,18 @@ public class ProductController {
         };
     }
 
-    private <T> void runTask(Task<T> task, Consumer<T> onSuccess) {
+    private <T> void runTask(
+            LatestTaskRunner<T> runner,
+            Callable<T> work,
+            Consumer<T> onSuccess) {
         if (operationInProgress) {
             return;
         }
         setOperationInProgress(true);
-        task.setOnSucceeded(event -> {
+        runner.submitSafely(work, value -> {
             setOperationInProgress(false);
             try {
-                onSuccess.accept(task.getValue());
+                onSuccess.accept(value);
             } catch (RuntimeException exception) {
                 LOGGER.log(Level.SEVERE, "Product UI update failed.", exception);
                 showFailure(exception);
@@ -477,27 +467,21 @@ public class ProductController {
             if (pendingRefresh) {
                 refreshProducts();
             }
-        });
-        task.setOnFailed(event -> {
+        }, failure -> {
             setOperationInProgress(false);
-            showFailure(task.getException());
+            if (failure instanceof CancellationException) {
+                statusLabel.setText("Product operation cancelled.");
+            } else {
+                showFailure(failure);
+            }
+            if (runner == pageTasks) {
+                productTable.getItems().clear();
+                pagination.setTotalItems(0);
+            }
             if (pendingRefresh) {
                 refreshProducts();
             }
         });
-        task.setOnCancelled(event -> {
-            setOperationInProgress(false);
-            statusLabel.setText("Product operation cancelled.");
-            if (pendingRefresh) {
-                refreshProducts();
-            }
-        });
-        try {
-            backgroundExecutor.execute(task);
-        } catch (RuntimeException exception) {
-            setOperationInProgress(false);
-            showFailure(exception);
-        }
     }
 
     private void setOperationInProgress(boolean inProgress) {
@@ -539,5 +523,17 @@ public class ProductController {
         alert.setHeaderText(null);
         alert.setContentText(message);
         alert.showAndWait();
+    }
+
+    @Override
+    public void dispose() {
+        refreshGeneration++;
+        pendingRefresh = false;
+        deleteTasks.invalidate();
+        categoryTasks.invalidate();
+        pageTasks.invalidate();
+        saveTasks.invalidate();
+        setOperationInProgress(false);
+        productTable.getItems().clear();
     }
 }

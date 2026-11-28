@@ -2,15 +2,20 @@ package com.inventory.controller;
 
 import com.inventory.service.CategoryService;
 import com.inventory.dao.UserDao;
+import com.inventory.dao.ProductDao;
 import com.inventory.dao.SaleDao;
 import com.inventory.dao.SaleItemDao;
+import com.inventory.dao.StockMovementDao;
 import com.inventory.service.ProductService;
 import com.inventory.service.ReportService;
 import com.inventory.service.SaleService;
+import com.inventory.service.StockMovementService;
+import com.inventory.service.DashboardService;
 import com.inventory.service.UserService;
 import com.inventory.dao.ReportDao;
 import javafx.fxml.FXMLLoader;
 import javafx.fxml.FXML;
+import javafx.scene.Node;
 import javafx.scene.Parent;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
@@ -36,6 +41,8 @@ public class MainController {
     private final SaleItemDao saleItemDao;
     private final UserService userService;
     private final ReportService reportService;
+    private final StockMovementService stockMovementService;
+    private final DashboardService dashboardService;
 
     @FXML
     private VBox contentArea;
@@ -72,6 +79,8 @@ public class MainController {
 
     private List<Button> navigationButtons;
     private AuthenticatedSession authenticatedSession;
+    private DashboardController currentDashboardController;
+    private DisposableController currentContentController;
     private BooleanSupplier logoutAction;
     private boolean salesCheckoutInProgress;
 
@@ -83,7 +92,8 @@ public class MainController {
             SaleItemDao saleItemDao) {
         this(categoryService, productService, saleService, saleDao, saleItemDao,
                 new UserService(new UserDao()),
-                new ReportService(new ReportDao()));
+                new ReportService(new ReportDao()),
+                new StockMovementService(new ProductDao(), new com.inventory.dao.StockMovementDao()));
     }
 
     public MainController(
@@ -94,6 +104,40 @@ public class MainController {
             SaleItemDao saleItemDao,
             UserService userService,
             ReportService reportService) {
+        this(categoryService, productService, saleService, saleDao, saleItemDao,
+                userService, reportService,
+                new StockMovementService(new ProductDao(), new com.inventory.dao.StockMovementDao()));
+    }
+
+    public MainController(
+            CategoryService categoryService,
+            ProductService productService,
+            SaleService saleService,
+            SaleDao saleDao,
+            SaleItemDao saleItemDao,
+            UserService userService,
+            ReportService reportService,
+            StockMovementService stockMovementService) {
+        this(categoryService, productService, saleService, saleDao, saleItemDao,
+                userService, reportService, stockMovementService,
+                new DashboardService(
+                        productService,
+                        categoryService,
+                        saleService,
+                        reportService,
+                        stockMovementService));
+    }
+
+    public MainController(
+            CategoryService categoryService,
+            ProductService productService,
+            SaleService saleService,
+            SaleDao saleDao,
+            SaleItemDao saleItemDao,
+            UserService userService,
+            ReportService reportService,
+            StockMovementService stockMovementService,
+            DashboardService dashboardService) {
         this.categoryService = Objects.requireNonNull(categoryService);
         this.productService = Objects.requireNonNull(productService);
         this.saleService = Objects.requireNonNull(saleService);
@@ -101,6 +145,8 @@ public class MainController {
         this.saleItemDao = Objects.requireNonNull(saleItemDao);
         this.userService = Objects.requireNonNull(userService);
         this.reportService = Objects.requireNonNull(reportService);
+        this.stockMovementService = Objects.requireNonNull(stockMovementService);
+        this.dashboardService = Objects.requireNonNull(dashboardService);
     }
 
     @FXML
@@ -110,11 +156,12 @@ public class MainController {
                 stockMovementsButton, usersButton, reportsButton);
         categoriesButton.setVisible(false);
         categoriesButton.setManaged(false);
+        stockMovementsButton.setVisible(false);
+        stockMovementsButton.setManaged(false);
         usersButton.setVisible(false);
         usersButton.setManaged(false);
         reportsButton.setVisible(false);
         reportsButton.setManaged(false);
-        showDashboard();
         selectNavigationButton(dashboardButton);
     }
 
@@ -134,10 +181,16 @@ public class MainController {
         categoriesButton.setVisible(supportsCategories(session));
         categoriesButton.setManaged(supportsCategories(session));
         boolean admin = session.isAdmin();
+        stockMovementsButton.setVisible(admin);
+        stockMovementsButton.setManaged(admin);
         usersButton.setVisible(admin);
         usersButton.setManaged(admin);
         reportsButton.setVisible(admin);
         reportsButton.setManaged(admin);
+        navigationButtons.forEach(button -> button.setDisable(false));
+        logoutButton.setDisable(false);
+        showDashboard();
+        selectNavigationButton(dashboardButton);
     }
 
     public void setLogoutAction(BooleanSupplier logoutAction) {
@@ -158,6 +211,9 @@ public class MainController {
         if (salesCheckoutInProgress) {
             return;
         }
+        if (authenticatedSession == null) {
+            return;
+        }
         try {
             FXMLLoader loader = new FXMLLoader(
                     getClass().getResource("/com/inventory/view/products-view.fxml"));
@@ -173,7 +229,8 @@ public class MainController {
                                 + controllerType.getName());
             });
             Parent productsView = loader.load();
-            contentArea.getChildren().setAll(productsView);
+            replaceContent(productsView);
+            currentContentController = loader.getController();
             selectNavigationButton(productsButton);
         } catch (IOException | RuntimeException exception) {
             LOGGER.log(Level.SEVERE, "Unable to open the Products screen.", exception);
@@ -207,7 +264,8 @@ public class MainController {
                                 + controllerType.getName());
             });
             Parent categoriesView = loader.load();
-            contentArea.getChildren().setAll(categoriesView);
+            replaceContent(categoriesView);
+            currentContentController = loader.getController();
             selectNavigationButton(categoriesButton);
         } catch (IOException | RuntimeException exception) {
             LOGGER.log(Level.SEVERE, "Unable to open the Categories screen.", exception);
@@ -218,6 +276,9 @@ public class MainController {
     @FXML
     private void handleSalesNavigation() {
         if (salesCheckoutInProgress) {
+            return;
+        }
+        if (authenticatedSession == null) {
             return;
         }
         try {
@@ -236,7 +297,8 @@ public class MainController {
                                 + controllerType.getName());
             });
             Parent salesView = loader.load();
-            contentArea.getChildren().setAll(salesView);
+            replaceContent(salesView);
+            currentContentController = loader.getController();
             selectNavigationButton(salesButton);
         } catch (IOException | RuntimeException exception) {
             LOGGER.log(Level.SEVERE, "Unable to open the Sales & Invoices screen.", exception);
@@ -253,8 +315,32 @@ public class MainController {
         if (salesCheckoutInProgress) {
             return;
         }
-        showComingSoon("Stock Movements");
-        selectNavigationButton(stockMovementsButton);
+        if (!isAdmin()) {
+            showAccessDeniedFor("Stock Movements");
+            return;
+        }
+        try {
+            FXMLLoader loader = new FXMLLoader(
+                    getClass().getResource("/com/inventory/view/stock-movement-view.fxml"));
+            loader.setControllerFactory(controllerType -> {
+                if (controllerType == StockMovementController.class) {
+                    return new StockMovementController(
+                            stockMovementService,
+                            productService,
+                            authenticatedSession);
+                }
+                throw new IllegalStateException(
+                        "No controller factory is configured for "
+                                + controllerType.getName());
+            });
+            Parent view = loader.load();
+            replaceContent(view);
+            currentContentController = loader.getController();
+            selectNavigationButton(stockMovementsButton);
+        } catch (IOException | RuntimeException exception) {
+            LOGGER.log(Level.SEVERE, "Unable to open the Stock Movements screen.", exception);
+            showModuleError("Stock Movements");
+        }
     }
 
     @FXML
@@ -278,7 +364,8 @@ public class MainController {
                                 + controllerType.getName());
             });
             Parent usersView = loader.load();
-            contentArea.getChildren().setAll(usersView);
+            replaceContent(usersView);
+            currentContentController = loader.getController();
             selectNavigationButton(usersButton);
         } catch (IOException | RuntimeException exception) {
             LOGGER.log(Level.SEVERE, "Unable to open the Users screen.", exception);
@@ -307,7 +394,8 @@ public class MainController {
                                 + controllerType.getName());
             });
             Parent reportsView = loader.load();
-            contentArea.getChildren().setAll(reportsView);
+            replaceContent(reportsView);
+            currentContentController = loader.getController();
             selectNavigationButton(reportsButton);
         } catch (IOException | RuntimeException exception) {
             LOGGER.log(Level.SEVERE, "Unable to open the Reports screen.", exception);
@@ -320,6 +408,9 @@ public class MainController {
         if (salesCheckoutInProgress) {
             return;
         }
+        if (authenticatedSession == null) {
+            return;
+        }
         if (logoutAction == null) {
             throw new IllegalStateException("Logout action has not been configured.");
         }
@@ -329,37 +420,30 @@ public class MainController {
     }
 
     private void showDashboard() {
-        Label title = new Label("Dashboard");
-        title.getStyleClass().add("page-title");
-
-        Label description = new Label("Your inventory workspace at a glance.");
-        description.getStyleClass().add("page-description");
-
-        HBox cards = new HBox(18,
-                createSummaryCard("Products", "—", "No live statistics are available yet."),
-                createSummaryCard("Categories", "—", "No live statistics are available yet."),
-                createSummaryCard("Stock movements", "—", "No live statistics are available yet."));
-        cards.getStyleClass().add("summary-cards");
-
-        contentArea.getChildren().setAll(title, description, cards);
-    }
-
-    private VBox createSummaryCard(String titleText, String valueText, String detailText) {
-        Label title = new Label(titleText);
-        title.getStyleClass().add("summary-card-title");
-
-        Label value = new Label(valueText);
-        value.getStyleClass().add("summary-card-value");
-
-        Label detail = new Label(detailText);
-        detail.getStyleClass().add("summary-card-detail");
-        detail.setWrapText(true);
-
-        VBox card = new VBox(12, title, value, detail);
-        card.getStyleClass().add("summary-card");
-        HBox.setHgrow(card, Priority.ALWAYS);
-        card.setMaxWidth(Double.MAX_VALUE);
-        return card;
+        if (authenticatedSession == null) {
+            return;
+        }
+        try {
+            FXMLLoader loader = new FXMLLoader(
+                    getClass().getResource("/com/inventory/view/dashboard-view.fxml"));
+            loader.setControllerFactory(controllerType -> {
+                if (controllerType == DashboardController.class) {
+                    return new DashboardController(
+                            dashboardService,
+                            authenticatedSession);
+                }
+                throw new IllegalStateException(
+                        "No controller factory is configured for "
+                                + controllerType.getName());
+            });
+            Parent dashboardView = loader.load();
+            replaceContent(dashboardView);
+            currentDashboardController = loader.getController();
+            currentContentController = currentDashboardController;
+        } catch (IOException | RuntimeException exception) {
+            LOGGER.log(Level.SEVERE, "Unable to open the Dashboard.", exception);
+            showModuleError("Dashboard");
+        }
     }
 
     private void showComingSoon(String sectionName) {
@@ -376,7 +460,7 @@ public class MainController {
 
         VBox placeholder = new VBox(12, comingSoon, description);
         placeholder.getStyleClass().add("coming-soon-card");
-        contentArea.getChildren().setAll(title, placeholder);
+        replaceContent(title, placeholder);
     }
 
     private void showAccessDenied() {
@@ -389,7 +473,7 @@ public class MainController {
 
         VBox accessDenied = new VBox(12, message);
         accessDenied.getStyleClass().add("coming-soon-card");
-        contentArea.getChildren().setAll(title, accessDenied);
+        replaceContent(title, accessDenied);
     }
 
     private boolean supportsCategories(AuthenticatedSession session) {
@@ -412,7 +496,7 @@ public class MainController {
         message.getStyleClass().add("coming-soon-description");
         VBox accessDenied = new VBox(12, message);
         accessDenied.getStyleClass().add("coming-soon-card");
-        contentArea.getChildren().setAll(title, accessDenied);
+        replaceContent(title, accessDenied);
     }
 
     private void showModuleError(String moduleName) {
@@ -434,16 +518,31 @@ public class MainController {
         selectedButton.getStyleClass().add("selected");
     }
 
+    private void replaceContent(Node... views) {
+        if (currentContentController != null) {
+            currentContentController.dispose();
+            currentContentController = null;
+        }
+        if (currentDashboardController != null) {
+            currentDashboardController = null;
+        }
+        contentArea.getChildren().setAll(views);
+    }
+
     private void clearAuthenticatedUser() {
         authenticatedSession = null;
         usernameLabel.setText("");
         roleLabel.setText("");
+        replaceContent();
         categoriesButton.setVisible(false);
         categoriesButton.setManaged(false);
+        stockMovementsButton.setVisible(false);
+        stockMovementsButton.setManaged(false);
         usersButton.setVisible(false);
         usersButton.setManaged(false);
         reportsButton.setVisible(false);
         reportsButton.setManaged(false);
+        navigationButtons.forEach(button -> button.setDisable(true));
         logoutButton.setDisable(true);
     }
 

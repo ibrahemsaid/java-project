@@ -7,6 +7,7 @@ import com.inventory.service.ReportService;
 import javafx.beans.property.ReadOnlyObjectWrapper;
 import javafx.beans.property.ReadOnlyStringWrapper;
 import javafx.fxml.FXML;
+import javafx.scene.control.Button;
 import javafx.scene.control.DatePicker;
 import javafx.scene.control.Label;
 import javafx.scene.control.Tab;
@@ -20,7 +21,7 @@ import java.util.concurrent.Executor;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
-public class ReportController {
+public class ReportController implements DisposableController {
     private static final Logger LOGGER =
             Logger.getLogger(ReportController.class.getName());
 
@@ -37,6 +38,7 @@ public class ReportController {
     @FXML private Label salesCountLabel;
     @FXML private Label salesAverageLabel;
     @FXML private Label salesStatusLabel;
+    @FXML private Button salesApplyButton;
 
     @FXML private TableView<InventoryReportRow> inventoryTable;
     @FXML private TableColumn<InventoryReportRow, Number> inventoryIdColumn;
@@ -47,6 +49,7 @@ public class ReportController {
     @FXML private TableColumn<InventoryReportRow, Number> inventoryMinimumColumn;
     @FXML private TableColumn<InventoryReportRow, String> inventoryStatusColumn;
     @FXML private Label inventoryStatusLabel;
+    @FXML private Button inventoryRefreshButton;
 
     @FXML private DatePicker movementStartDate;
     @FXML private DatePicker movementEndDate;
@@ -62,6 +65,7 @@ public class ReportController {
     @FXML private TableColumn<StockMovementReportRow, String> movementSaleColumn;
     @FXML private TableColumn<StockMovementReportRow, String> movementCreatedColumn;
     @FXML private Label movementStatusLabel;
+    @FXML private Button movementApplyButton;
 
     @FXML private TableView<InventoryReportRow> lowStockTable;
     @FXML private TableColumn<InventoryReportRow, Number> lowIdColumn;
@@ -72,6 +76,7 @@ public class ReportController {
     @FXML private TableColumn<InventoryReportRow, Number> lowMinimumColumn;
     @FXML private TableColumn<InventoryReportRow, String> lowStatusColumn;
     @FXML private Label lowStatusLabel;
+    @FXML private Button lowStockRefreshButton;
 
     public ReportController(
             ReportService reportService,
@@ -79,7 +84,7 @@ public class ReportController {
         this(
                 reportService,
                 authenticatedSession,
-                BackgroundTaskExecutor.daemonThreads("report-task"));
+                BackgroundTaskExecutor.shared());
     }
 
     ReportController(
@@ -126,18 +131,24 @@ public class ReportController {
         LocalDate end = salesEndDate.getValue();
         if (start == null || end == null) {
             salesTasks.invalidate();
+            clearSalesSummary();
+            salesApplyButton.setDisable(false);
             salesStatusLabel.setText("Choose both start and end dates.");
             return;
         }
         if (start.isAfter(end)) {
             salesTasks.invalidate();
+            clearSalesSummary();
+            salesApplyButton.setDisable(false);
             salesStatusLabel.setText("Start date must not be after end date.");
             return;
         }
         salesStatusLabel.setText("Loading...");
-        salesTasks.submit(
+        salesApplyButton.setDisable(true);
+        salesTasks.submitSafely(
                 () -> reportService.getSalesSummary(authenticatedSession, start, end),
                 summary -> {
+                    salesApplyButton.setDisable(false);
                     salesTotalLabel.setText(summary.totalSales().toPlainString());
                     salesCountLabel.setText(Long.toString(summary.invoiceCount()));
                     salesAverageLabel.setText(
@@ -146,6 +157,10 @@ public class ReportController {
                             "Inclusive start date through end of selected end date.");
                 },
                 failure -> {
+                    salesApplyButton.setDisable(false);
+                    salesTotalLabel.setText("Unavailable");
+                    salesCountLabel.setText("Unavailable");
+                    salesAverageLabel.setText("Unavailable");
                     LOGGER.log(Level.WARNING, "Unable to load sales summary.", failure);
                     salesStatusLabel.setText("Unable to load sales summary.");
                 });
@@ -154,14 +169,18 @@ public class ReportController {
     @FXML
     private void refreshInventory() {
         inventoryStatusLabel.setText("Loading...");
-        inventoryTasks.submit(
+        inventoryRefreshButton.setDisable(true);
+        inventoryTasks.submitSafely(
                 () -> reportService.getInventoryReport(authenticatedSession),
                 rows -> {
+                    inventoryRefreshButton.setDisable(false);
                     inventoryTable.getItems().setAll(rows);
                     inventoryStatusLabel.setText(rows.size()
                             + (rows.size() == 1 ? " product" : " products"));
                 },
                 failure -> {
+                    inventoryRefreshButton.setDisable(false);
+                    inventoryTable.getItems().clear();
                     LOGGER.log(Level.WARNING, "Unable to load inventory.", failure);
                     inventoryStatusLabel.setText("Unable to load inventory.");
                 });
@@ -173,24 +192,32 @@ public class ReportController {
         LocalDate end = movementEndDate.getValue();
         if (start == null || end == null) {
             movementTasks.invalidate();
+            movementTable.getItems().clear();
+            movementApplyButton.setDisable(false);
             movementStatusLabel.setText("Choose both start and end dates.");
             return;
         }
         if (start.isAfter(end)) {
             movementTasks.invalidate();
+            movementTable.getItems().clear();
+            movementApplyButton.setDisable(false);
             movementStatusLabel.setText("Start date must not be after end date.");
             return;
         }
         movementStatusLabel.setText("Loading...");
-        movementTasks.submit(
+        movementApplyButton.setDisable(true);
+        movementTasks.submitSafely(
                 () -> reportService.getStockMovementReport(
                         authenticatedSession, start, end),
                 rows -> {
+                    movementApplyButton.setDisable(false);
                     movementTable.getItems().setAll(rows);
                     movementStatusLabel.setText(rows.size()
                             + (rows.size() == 1 ? " movement" : " movements"));
                 },
                 failure -> {
+                    movementApplyButton.setDisable(false);
+                    movementTable.getItems().clear();
                     LOGGER.log(Level.WARNING, "Unable to load movements.", failure);
                     movementStatusLabel.setText("Unable to load movements.");
                 });
@@ -199,14 +226,18 @@ public class ReportController {
     @FXML
     private void refreshLowStock() {
         lowStatusLabel.setText("Loading...");
-        lowStockTasks.submit(
+        lowStockRefreshButton.setDisable(true);
+        lowStockTasks.submitSafely(
                 () -> reportService.getLowStockReport(authenticatedSession),
                 rows -> {
+                    lowStockRefreshButton.setDisable(false);
                     lowStockTable.getItems().setAll(rows);
                     lowStatusLabel.setText(rows.size()
                             + (rows.size() == 1 ? " product" : " products"));
                 },
                 failure -> {
+                    lowStockRefreshButton.setDisable(false);
+                    lowStockTable.getItems().clear();
                     LOGGER.log(Level.WARNING, "Unable to load low stock.", failure);
                     lowStatusLabel.setText("Unable to load low stock.");
                 });
@@ -279,4 +310,24 @@ public class ReportController {
                         cell.getValue().stockStatus().getLabel()));
     }
 
+    private void clearSalesSummary() {
+        salesTotalLabel.setText("—");
+        salesCountLabel.setText("—");
+        salesAverageLabel.setText("—");
+    }
+
+    @Override
+    public void dispose() {
+        salesTasks.invalidate();
+        inventoryTasks.invalidate();
+        movementTasks.invalidate();
+        lowStockTasks.invalidate();
+        if (salesApplyButton != null) salesApplyButton.setDisable(false);
+        if (inventoryRefreshButton != null) inventoryRefreshButton.setDisable(false);
+        if (movementApplyButton != null) movementApplyButton.setDisable(false);
+        if (lowStockRefreshButton != null) lowStockRefreshButton.setDisable(false);
+        inventoryTable.getItems().clear();
+        movementTable.getItems().clear();
+        lowStockTable.getItems().clear();
+    }
 }

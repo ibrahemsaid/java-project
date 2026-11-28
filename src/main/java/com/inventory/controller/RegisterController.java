@@ -3,12 +3,12 @@ package com.inventory.controller;
 import com.inventory.dao.SaleDao;
 import com.inventory.dao.SaleItemDao;
 import com.inventory.dao.ReportDao;
+import com.inventory.model.User;
 import com.inventory.service.CategoryService;
 import com.inventory.service.ProductService;
 import com.inventory.service.ReportService;
 import com.inventory.service.SaleService;
 import com.inventory.service.UserService;
-import javafx.concurrent.Task;
 import javafx.fxml.FXML;
 import javafx.fxml.FXMLLoader;
 import javafx.scene.Parent;
@@ -20,10 +20,10 @@ import javafx.scene.control.TextField;
 import javafx.stage.Stage;
 
 import java.io.IOException;
-import java.security.GeneralSecurityException;
-import java.sql.SQLException;
+import java.net.URL;
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.Executor;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -43,6 +43,7 @@ public class RegisterController {
     private final SaleItemDao saleItemDao;
     private final ReportService reportService;
     private final Executor backgroundExecutor;
+    private final LatestTaskRunner<User> registrationTasks;
 
     @FXML
     private TextField usernameField;
@@ -79,7 +80,7 @@ public class RegisterController {
                 saleDao,
                 saleItemDao,
                 new ReportService(new ReportDao()),
-                BackgroundTaskExecutor.daemonThreads("user-registration"));
+                BackgroundTaskExecutor.shared());
     }
 
     RegisterController(
@@ -118,6 +119,8 @@ public class RegisterController {
         this.saleItemDao = saleItemDao;
         this.reportService = Objects.requireNonNull(reportService);
         this.backgroundExecutor = Objects.requireNonNull(backgroundExecutor);
+        registrationTasks =
+                new LatestTaskRunner<>(this.backgroundExecutor);
     }
 
     @FXML
@@ -134,58 +137,47 @@ public class RegisterController {
         confirmPasswordField.clear();
         feedbackLabel.setText("");
         String username = usernameField.getText();
-        Task<com.inventory.model.User> task = new Task<>() {
-            @Override
-            protected com.inventory.model.User call()
-                    throws SQLException, GeneralSecurityException {
-                try {
-                    return userService.registerUser(username, password, confirmation);
-                } finally {
-                    Arrays.fill(password, '\0');
-                    Arrays.fill(confirmation, '\0');
-                }
-            }
-        };
-        task.setOnSucceeded(event -> {
-            try {
-                com.inventory.model.User registeredUser = task.getValue();
-                try {
-                    showLoginView(
-                            registeredUser.getUsername(), REGISTRATION_SUCCESS_MESSAGE);
-                } catch (IOException | RuntimeException exception) {
-                    LOGGER.log(Level.WARNING,
-                            "Account was created, but Login could not be opened.",
-                            exception);
-                    feedbackLabel.setText(
-                            "Account created, but Login could not be opened. Use Back to Login.");
-                }
-            } finally {
-                finishRegistration(password, confirmation);
-            }
-        });
-        task.setOnFailed(event -> {
-            Throwable failure = task.getException();
-            if (failure instanceof IllegalArgumentException validationFailure) {
-                feedbackLabel.setText(validationFailure.getMessage());
-            } else {
-                LOGGER.log(Level.WARNING, "Unable to register user.", failure);
-                feedbackLabel.setText(
-                        "Unable to create your account right now. Please try again later.");
-            }
-            finishRegistration(password, confirmation);
-        });
-        task.setOnCancelled(event -> {
-            feedbackLabel.setText("Registration was cancelled. Please try again.");
-            finishRegistration(password, confirmation);
-        });
-        try {
-            backgroundExecutor.execute(task);
-        } catch (RuntimeException exception) {
-            LOGGER.log(Level.WARNING, "Unable to start registration task.", exception);
-            feedbackLabel.setText(
-                    "Unable to create your account right now. Please try again later.");
-            finishRegistration(password, confirmation);
-        }
+        registrationTasks.submitSafely(
+                () -> {
+                    try {
+                        return userService.registerUser(username, password, confirmation);
+                    } finally {
+                        Arrays.fill(password, '\0');
+                        Arrays.fill(confirmation, '\0');
+                    }
+                },
+                registeredUser -> {
+                    try {
+                        try {
+                            showLoginView(
+                                    registeredUser.getUsername(),
+                                    REGISTRATION_SUCCESS_MESSAGE);
+                        } catch (IOException | RuntimeException exception) {
+                            LOGGER.log(Level.WARNING,
+                                    "Account was created, but Login could not be opened.",
+                                    exception);
+                            feedbackLabel.setText(
+                                    "Account created, but Login could not be opened. "
+                                            + "Use Back to Login.");
+                        }
+                    } finally {
+                        finishRegistration(password, confirmation);
+                    }
+                },
+                failure -> {
+                    if (failure instanceof IllegalArgumentException validationFailure) {
+                        feedbackLabel.setText(validationFailure.getMessage());
+                    } else if (failure instanceof CancellationException) {
+                        feedbackLabel.setText(
+                                "Registration was cancelled. Please try again.");
+                    } else {
+                        LOGGER.log(Level.WARNING, "Unable to register user.", failure);
+                        feedbackLabel.setText(
+                                "Unable to create your account right now. "
+                                        + "Please try again later.");
+                    }
+                    finishRegistration(password, confirmation);
+                });
     }
 
     @FXML
@@ -223,7 +215,9 @@ public class RegisterController {
     private void showLoginView(String registeredUsername, String successMessage)
             throws IOException {
         FXMLLoader loader = new FXMLLoader(
-                getClass().getResource("/com/inventory/view/login-view.fxml"));
+                requireResource(
+                        "/com/inventory/view/login-view.fxml",
+                        "login screen"));
         loader.setControllerFactory(controllerType -> {
             if (controllerType == LoginController.class) {
                 return new LoginController(
@@ -248,11 +242,23 @@ public class RegisterController {
         Stage stage = (Stage) backToLoginButton.getScene().getWindow();
         Scene scene = new Scene(root, 480, 560);
         scene.getStylesheets().add(
-                getClass().getResource("/com/inventory/css/login.css").toExternalForm());
+                requireResource(
+                        "/com/inventory/css/login.css",
+                        "login stylesheet").toExternalForm());
         stage.setMinWidth(420);
         stage.setMinHeight(500);
         stage.setWidth(480);
         stage.setHeight(560);
         stage.setScene(scene);
+    }
+
+    private URL requireResource(String resourcePath, String description)
+            throws IOException {
+        URL resource = getClass().getResource(resourcePath);
+        if (resource == null) {
+            throw new IOException(
+                    "Missing application " + description + " resource: " + resourcePath);
+        }
+        return resource;
     }
 }

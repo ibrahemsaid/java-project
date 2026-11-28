@@ -11,7 +11,6 @@ import javafx.beans.property.ReadOnlyStringWrapper;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.collections.transformation.FilteredList;
-import javafx.concurrent.Task;
 import javafx.fxml.FXML;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
@@ -31,11 +30,13 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
-public class SalesController {
+public class SalesController implements DisposableController {
     private static final Logger LOGGER = Logger.getLogger(SalesController.class.getName());
     private static final BigDecimal ZERO_MONEY = BigDecimal.ZERO.setScale(2);
     private static final DateTimeFormatter SALE_DATE_FORMAT =
@@ -45,6 +46,14 @@ public class SalesController {
     private final SaleService saleService;
     private final AuthenticatedSession authenticatedSession;
     private final Consumer<Boolean> checkoutStateChanged;
+    private final LatestTaskRunner<List<Product>> productTasks =
+            new LatestTaskRunner<>(BackgroundTaskExecutor.shared());
+    private final LatestTaskRunner<List<Sale>> invoiceTasks =
+            new LatestTaskRunner<>(BackgroundTaskExecutor.shared());
+    private final LatestTaskRunner<List<SaleItem>> invoiceDetailsTasks =
+            new LatestTaskRunner<>(BackgroundTaskExecutor.shared());
+    private final LatestTaskRunner<Sale> checkoutTasks =
+            new LatestTaskRunner<>(BackgroundTaskExecutor.shared());
 
     private final ObservableList<Product> availableProducts =
             FXCollections.observableArrayList();
@@ -333,15 +342,10 @@ public class SalesController {
         checkoutStatusLabel.setText("Checkout is in progress. Please wait for the sale result.");
         updateActionButtons();
 
-        Task<Sale> task = new Task<>() {
-            @Override
-            protected Sale call() throws SQLException {
-                return saleService.createSale(
-                        authenticatedSession, confirmedCheckout.items());
-            }
-        };
         runTask(
-                task,
+                checkoutTasks,
+                () -> saleService.createSale(
+                        authenticatedSession, confirmedCheckout.items()),
                 this::handleCommittedSale,
                 this::handleCheckoutFailure,
                 this::handlePostCommitPresentationFailure,
@@ -409,13 +413,7 @@ public class SalesController {
         productStatusLabel.setText("Loading available products...");
         updateActionButtons();
 
-        Task<List<Product>> task = new Task<>() {
-            @Override
-            protected List<Product> call() throws SQLException {
-                return productService.getAllProducts();
-            }
-        };
-        runTask(task, products -> {
+        runTask(productTasks, productService::getAllProducts, products -> {
             List<Product> loadedProducts = List.copyOf(products);
             productLoadInProgress = false;
             refreshProductsButton.setDisable(false);
@@ -435,6 +433,9 @@ public class SalesController {
             refreshProductsButton.setDisable(false);
             updateActionButtons();
             LOGGER.log(Level.SEVERE, "Unable to load products for sales.", failure);
+            availableProducts.clear();
+            filteredProducts.setPredicate(product -> false);
+            cartTable.refresh();
             productStatusLabel.setText(completedSaleId == null
                     ? "Unable to load products. Your cart is unchanged; refresh to try again."
                     : "Sale #" + completedSaleId
@@ -453,6 +454,7 @@ public class SalesController {
 
     private void refreshInvoices(Long preferredSaleId, Sale committedSale) {
         long requestVersion = ++invoiceRefreshVersion;
+        refreshInvoicesButton.setDisable(true);
         Long selectedSaleId = preferredSaleId;
         if (selectedSaleId == null) {
             Sale selectedSale = invoiceTable.getSelectionModel().getSelectedItem();
@@ -461,13 +463,8 @@ public class SalesController {
         final Long invoiceToSelect = selectedSaleId;
         invoiceStatusLabel.setText("Loading invoice history...");
 
-        Task<List<Sale>> task = new Task<>() {
-            @Override
-            protected List<Sale> call() throws SQLException {
-                return saleService.getSales(authenticatedSession);
-            }
-        };
-        runTask(task, sales -> {
+        runTask(invoiceTasks, () -> saleService.getSales(authenticatedSession), sales -> {
+            refreshInvoicesButton.setDisable(false);
             if (requestVersion != invoiceRefreshVersion) {
                 return;
             }
@@ -497,11 +494,18 @@ public class SalesController {
             invoiceStatusLabel.setText(
                     invoices.size() == 1 ? "1 invoice" : invoices.size() + " invoices");
         }, failure -> {
+            refreshInvoicesButton.setDisable(false);
             if (requestVersion != invoiceRefreshVersion) {
                 return;
             }
             LOGGER.log(Level.SEVERE, "Unable to load invoice history.", failure);
+            invoices.clear();
+            invoiceItems.clear();
+            selectedInvoiceTitleLabel.setText("Select an invoice");
+            selectedInvoiceTotalLabel.setText("—");
             if (committedSale != null) {
+                invoices.add(committedSale);
+                invoiceTable.getSelectionModel().select(committedSale);
                 invoiceStatusLabel.setText(
                         "Sale #" + committedSale.getId()
                                 + " was completed, but invoice details could not be refreshed. "
@@ -517,6 +521,7 @@ public class SalesController {
         long requestVersion = ++invoiceDetailsVersion;
         invoiceItems.clear();
         if (sale == null) {
+            invoiceDetailsTasks.invalidate();
             selectedInvoiceTitleLabel.setText("Select an invoice");
             selectedInvoiceTotalLabel.setText("—");
             return;
@@ -526,44 +531,44 @@ public class SalesController {
         selectedInvoiceTotalLabel.setText(formatMoney(sale.getTotalAmount()));
         invoiceStatusLabel.setText("Loading invoice details...");
 
-        Task<List<SaleItem>> task = new Task<>() {
-            @Override
-            protected List<SaleItem> call() throws SQLException {
-                return saleService.getSaleItems(sale.getId(), authenticatedSession);
-            }
-        };
-        runTask(task, items -> {
-            if (requestVersion != invoiceDetailsVersion
-                    || !isSelectedInvoice(sale.getId())) {
-                return;
-            }
-            invoiceItems.setAll(items);
-            invoiceStatusLabel.setText(
-                    items.isEmpty()
-                            ? "No line items are available for this invoice."
-                            : items.size() == 1
-                                    ? "1 invoice line"
-                                    : items.size() + " invoice lines");
-        }, failure -> {
-            if (requestVersion != invoiceDetailsVersion
-                    || !isSelectedInvoice(sale.getId())) {
-                return;
-            }
-            invoiceItems.clear();
-            LOGGER.log(
-                    Level.SEVERE,
-                    "Unable to load invoice details for sale " + sale.getId() + ".",
-                    failure);
-            if (Objects.equals(recentlyCompletedSaleId, sale.getId())) {
-                invoiceStatusLabel.setText(
-                        "Sale #" + sale.getId()
-                                + " was completed, but invoice details could not be refreshed. "
-                                + "Do not submit it again. Use Refresh invoices to retry.");
-            } else {
-                invoiceStatusLabel.setText(
-                        "Unable to load invoice details. Refresh invoices to try again.");
-            }
-        }, "invoice details");
+        runTask(
+                invoiceDetailsTasks,
+                () -> saleService.getSaleItems(sale.getId(), authenticatedSession),
+                items -> {
+                    if (requestVersion != invoiceDetailsVersion
+                            || !isSelectedInvoice(sale.getId())) {
+                        return;
+                    }
+                    invoiceItems.setAll(items);
+                    invoiceStatusLabel.setText(
+                            items.isEmpty()
+                                    ? "No line items are available for this invoice."
+                                    : items.size() == 1
+                                            ? "1 invoice line"
+                                            : items.size() + " invoice lines");
+                },
+                failure -> {
+                    if (requestVersion != invoiceDetailsVersion
+                            || !isSelectedInvoice(sale.getId())) {
+                        return;
+                    }
+                    invoiceItems.clear();
+                    LOGGER.log(
+                            Level.SEVERE,
+                            "Unable to load invoice details for sale " + sale.getId() + ".",
+                            failure);
+                    if (Objects.equals(recentlyCompletedSaleId, sale.getId())) {
+                        invoiceStatusLabel.setText(
+                                "Sale #" + sale.getId()
+                                        + " was completed, but invoice details could not be "
+                                        + "refreshed. Do not submit it again. Use Refresh invoices "
+                                        + "to retry.");
+                    } else {
+                        invoiceStatusLabel.setText(
+                                "Unable to load invoice details. Refresh invoices to try again.");
+                    }
+                },
+                "invoice details");
     }
 
     private void updateCartProducts(List<Product> products) {
@@ -769,13 +774,33 @@ public class SalesController {
         return value != null && value.toLowerCase(Locale.ROOT).contains(query);
     }
 
+    @Override
+    public void dispose() {
+        invoiceRefreshVersion++;
+        invoiceDetailsVersion++;
+        productTasks.invalidate();
+        invoiceTasks.invalidate();
+        invoiceDetailsTasks.invalidate();
+        checkoutTasks.invalidate();
+        setCheckoutInProgress(false);
+        productLoadInProgress = false;
+        refreshProductsButton.setDisable(false);
+        refreshInvoicesButton.setDisable(false);
+        availableProducts.clear();
+        filteredProducts.clear();
+        invoices.clear();
+        invoiceItems.clear();
+    }
+
     private <T> void runTask(
-            Task<T> task,
+            LatestTaskRunner<T> runner,
+            Callable<T> work,
             Consumer<T> onSuccess,
             Consumer<Throwable> onFailure,
             String operationName) {
         runTask(
-                task,
+                runner,
+                work,
                 onSuccess,
                 onFailure,
                 exception -> onFailure.accept(exception),
@@ -783,14 +808,15 @@ public class SalesController {
     }
 
     private <T> void runTask(
-            Task<T> task,
+            LatestTaskRunner<T> runner,
+            Callable<T> work,
             Consumer<T> onSuccess,
             Consumer<Throwable> onFailure,
             Consumer<RuntimeException> onSuccessFailure,
             String operationName) {
-        task.setOnSucceeded(event -> {
+        runner.submitSafely(work, value -> {
             try {
-                onSuccess.accept(task.getValue());
+                onSuccess.accept(value);
             } catch (RuntimeException exception) {
                 LOGGER.log(
                         Level.SEVERE,
@@ -798,25 +824,10 @@ public class SalesController {
                         exception);
                 onSuccessFailure.accept(exception);
             }
-        });
-        task.setOnFailed(event -> {
-            Throwable failure = task.getException();
-            if (failure == null) {
-                failure = new IllegalStateException("The " + operationName + " failed.");
-            }
-            onFailure.accept(failure);
-        });
-        task.setOnCancelled(event ->
-                onFailure.accept(new IllegalStateException(
-                        "The " + operationName + " was cancelled.")));
-
-        try {
-            Thread worker = new Thread(task, "sales-ui-" + operationName.replace(' ', '-'));
-            worker.setDaemon(true);
-            worker.start();
-        } catch (RuntimeException exception) {
-            onFailure.accept(exception);
-        }
+        }, failure -> onFailure.accept(failure instanceof CancellationException
+                ? new IllegalStateException(
+                        "The " + operationName + " was cancelled.", failure)
+                : failure));
     }
 
     private record CheckoutSnapshot(

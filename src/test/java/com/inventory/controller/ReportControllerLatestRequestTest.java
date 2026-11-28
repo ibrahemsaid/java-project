@@ -135,6 +135,101 @@ final class ReportControllerLatestRequestTest {
         assertTrue(!fxLabel(controller, "salesStatusLabel").equals("Loading..."));
     }
 
+    @Test
+    void invalidSalesRangeClearsSummaryAndSuppressesLateSuccess()
+            throws Exception {
+        ControlledTaskExecutor executor = new ControlledTaskExecutor();
+        FakeReportService service = new FakeReportService();
+        ReportController controller;
+        AtomicReference<ReportController> reference = new AtomicReference<>();
+        runFx(() -> {
+            try {
+                reference.set(loadReports(service, executor));
+            } catch (IOException exception) {
+                throw new AssertionError(exception);
+            }
+        });
+        controller = reference.get();
+        runInitialReports(executor);
+        assertEquals("28.00", fxLabel(controller, "salesTotalLabel"));
+        assertEquals(1, tableSize(controller, "inventoryTable"));
+
+        Gate lateSales = new Gate(false);
+        service.blockNextSales(lateSales);
+        runFx(() -> {
+            setDate(controller, "salesStartDate", LocalDate.of(2026, 11, 1));
+            setDate(controller, "salesEndDate", LocalDate.of(2026, 11, 20));
+            invoke(controller, "refreshSales");
+        });
+        Thread worker = executor.startNext();
+        assertTrue(lateSales.started.await(10, TimeUnit.SECONDS));
+
+        runFx(() -> {
+            setDate(controller, "salesStartDate", LocalDate.of(2026, 11, 21));
+            setDate(controller, "salesEndDate", LocalDate.of(2026, 11, 20));
+            invoke(controller, "refreshSales");
+        });
+        assertEquals("—", fxLabel(controller, "salesTotalLabel"));
+        assertEquals("—", fxLabel(controller, "salesCountLabel"));
+        assertEquals("Start date must not be after end date.",
+                fxLabel(controller, "salesStatusLabel"));
+
+        lateSales.release.countDown();
+        finishWorker(worker);
+        assertEquals("—", fxLabel(controller, "salesTotalLabel"),
+                "The old request cannot repopulate invalidated summary data.");
+        assertEquals(1, tableSize(controller, "inventoryTable"),
+                "Invalid sales dates do not clear the unrelated inventory section.");
+    }
+
+    @Test
+    void invalidMovementRangeClearsTableAndSuppressesLateSuccess()
+            throws Exception {
+        ControlledTaskExecutor executor = new ControlledTaskExecutor();
+        FakeReportService service = new FakeReportService();
+        AtomicReference<ReportController> reference = new AtomicReference<>();
+        runFx(() -> {
+            try {
+                reference.set(loadReports(service, executor));
+            } catch (IOException exception) {
+                throw new AssertionError(exception);
+            }
+        });
+        ReportController controller = reference.get();
+        runInitialReports(executor);
+        assertEquals(1, tableSize(controller, "movementTable"));
+        String salesTotal = fxLabel(controller, "salesTotalLabel");
+
+        Gate lateMovement = new Gate(false);
+        service.blockNextMovement(lateMovement);
+        runFx(() -> invoke(controller, "refreshMovements"));
+        Thread worker = executor.startNext();
+        assertTrue(lateMovement.started.await(10, TimeUnit.SECONDS));
+
+        runFx(() -> {
+            setDate(controller, "movementStartDate", LocalDate.of(2026, 11, 22));
+            setDate(controller, "movementEndDate", LocalDate.of(2026, 11, 20));
+            invoke(controller, "refreshMovements");
+        });
+        assertEquals(0, tableSize(controller, "movementTable"));
+        assertEquals("Start date must not be after end date.",
+                fxLabel(controller, "movementStatusLabel"));
+
+        lateMovement.release.countDown();
+        finishWorker(worker);
+        assertEquals(0, tableSize(controller, "movementTable"),
+                "The old movement request cannot repopulate invalidated results.");
+        assertEquals(salesTotal, fxLabel(controller, "salesTotalLabel"),
+                "Invalid movement dates do not clear the unrelated sales section.");
+    }
+
+    private static void runInitialReports(ControlledTaskExecutor executor)
+            throws InterruptedException {
+        for (int i = 0; i < 4; i++) {
+            executor.runNextAndWait();
+        }
+    }
+
     private static ReportController loadReports(
             FakeReportService service,
             ControlledTaskExecutor executor) throws IOException {

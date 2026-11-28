@@ -1,15 +1,21 @@
 package com.inventory.controller;
 
+import com.inventory.TestDashboardService;
 import com.inventory.dao.CategoryDao;
 import com.inventory.dao.CategoryPageResult;
 import com.inventory.dao.ProductDao;
+import com.inventory.dao.ReportDao;
 import com.inventory.dao.SaleDao;
 import com.inventory.dao.SaleItemDao;
 import com.inventory.dao.StockMovementDao;
+import com.inventory.dao.UserDao;
 import com.inventory.model.Category;
 import com.inventory.service.CategoryService;
 import com.inventory.service.ProductService;
+import com.inventory.service.ReportService;
 import com.inventory.service.SaleService;
+import com.inventory.service.StockMovementService;
+import com.inventory.service.UserService;
 import com.inventory.util.PaginationComponent;
 import javafx.application.Platform;
 import javafx.fxml.FXMLLoader;
@@ -34,10 +40,11 @@ public final class CategoryUiTest {
         CountDownLatch completed = new CountDownLatch(1);
         AtomicReference<Throwable> failure = new AtomicReference<>();
         InMemoryCategoryService categoryService = createInMemoryService();
+        TestDashboardService dashboardService = new TestDashboardService(2);
 
         Platform.startup(() -> {
             try {
-                Parent adminRoot = loadMainView(categoryService);
+                Parent adminRoot = loadMainView(categoryService, dashboardService);
                 MainController adminController = getController(adminRoot);
                 adminController.initializeAuthenticatedSession(
                         new AuthenticatedSession(1, "admin", "ADMIN"));
@@ -66,7 +73,7 @@ public final class CategoryUiTest {
                                 && categoriesView.lookup("#refreshButton") instanceof Button,
                         "Categories FXML provides all required action buttons.");
 
-                Parent regularRoot = loadMainView(categoryService);
+                Parent regularRoot = loadMainView(categoryService, dashboardService);
                 MainController regularController = getController(regularRoot);
                 regularController.initializeAuthenticatedSession(
                         new AuthenticatedSession(2, "regular", "USER"));
@@ -120,6 +127,9 @@ public final class CategoryUiTest {
             Platform.exit();
             throw new AssertionError("JavaFX UI checks timed out.");
         }
+        require(dashboardService.awaitRequests(5, TimeUnit.SECONDS)
+                        && dashboardService.requestCount() == 2,
+                "Both authenticated MainControllers use the test DashboardService.");
         require(categoryService.officeSearch.await(5, TimeUnit.SECONDS),
                 "Debounced category search should eventually reach the service.");
         SearchRequest searchRequest = categoryService.officeRequest.get();
@@ -135,7 +145,9 @@ public final class CategoryUiTest {
         }
     }
 
-    private static Parent loadMainView(CategoryService categoryService) throws IOException {
+    private static Parent loadMainView(
+            CategoryService categoryService,
+            TestDashboardService dashboardService) throws IOException {
         FXMLLoader loader = new FXMLLoader(
                 CategoryUiTest.class.getResource("/com/inventory/view/main-view.fxml"));
         loader.setControllerFactory(controllerType -> {
@@ -151,7 +163,11 @@ public final class CategoryUiTest {
                         new SaleService(
                                 productDao, saleDao, saleItemDao, stockMovementDao),
                         saleDao,
-                        saleItemDao);
+                        saleItemDao,
+                        new UserService(new UserDao()),
+                        new ReportService(new ReportDao()),
+                        new StockMovementService(productDao, stockMovementDao),
+                        dashboardService);
             }
             throw new IllegalStateException(
                     "No controller factory is configured for " + controllerType.getName());

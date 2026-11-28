@@ -7,7 +7,6 @@ import com.inventory.service.CategoryService;
 import com.inventory.util.PaginationComponent;
 import javafx.beans.property.ReadOnlyObjectWrapper;
 import javafx.beans.property.ReadOnlyStringWrapper;
-import javafx.concurrent.Task;
 import javafx.fxml.FXML;
 import javafx.animation.PauseTransition;
 import javafx.scene.control.Alert;
@@ -21,19 +20,25 @@ import javafx.scene.control.TextInputDialog;
 import javafx.util.Duration;
 
 import java.sql.SQLException;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
-public class CategoryController {
+public class CategoryController implements DisposableController {
     private static final Logger LOGGER =
             Logger.getLogger(CategoryController.class.getName());
     private static final Duration SEARCH_DEBOUNCE = Duration.millis(250);
 
     private final CategoryService categoryService;
     private final AuthenticatedSession authenticatedSession;
+    private final LatestTaskRunner<CategoryPageResult> searchTasks;
+    private final LatestTaskRunner<Category> addTasks;
+    private final LatestTaskRunner<CategoryService.UpdateResult> updateTasks;
+    private final LatestTaskRunner<Boolean> deleteTasks;
 
     @FXML
     private TableView<Category> categoryTable;
@@ -74,7 +79,6 @@ public class CategoryController {
     private boolean applyingPageResult;
     private boolean sortingInitialized;
     private long searchGeneration;
-    private Task<CategoryPageResult> activeSearchTask;
     private PauseTransition searchDebounce;
     private CategoryDao.SortField sortField;
     private CategoryDao.SortDirection sortDirection;
@@ -89,6 +93,10 @@ public class CategoryController {
             throw new SecurityException("The authenticated role cannot access Categories.");
         }
         this.authenticatedSession = authenticatedSession;
+        searchTasks = new LatestTaskRunner<>(BackgroundTaskExecutor.shared());
+        addTasks = new LatestTaskRunner<>(BackgroundTaskExecutor.shared());
+        updateTasks = new LatestTaskRunner<>(BackgroundTaskExecutor.shared());
+        deleteTasks = new LatestTaskRunner<>(BackgroundTaskExecutor.shared());
     }
 
     @FXML
@@ -133,19 +141,16 @@ public class CategoryController {
         dialog.setContentText("Category name:");
         dialog.showAndWait().ifPresent(name -> {
             Category category = new Category(name);
-            Task<Category> task = new Task<>() {
-                @Override
-                protected Category call() throws SQLException {
-                    return categoryService.createCategory(authenticatedSession, category);
-                }
-            };
-            runTask(task, createdCategory -> {
-                showMessage(
-                        Alert.AlertType.INFORMATION,
-                        "Category created",
-                        "Category '" + createdCategory.getName() + "' was created.");
-                refreshCategories();
-            });
+            runTask(
+                    addTasks,
+                    () -> categoryService.createCategory(authenticatedSession, category),
+                    createdCategory -> {
+                        showMessage(
+                                Alert.AlertType.INFORMATION,
+                                "Category created",
+                                "Category '" + createdCategory.getName() + "' was created.");
+                        refreshCategories();
+                    });
         });
     }
 
@@ -166,28 +171,25 @@ public class CategoryController {
         dialog.setContentText("Category name:");
         dialog.showAndWait().ifPresent(name -> {
             Category updatedCategory = new Category(selectedCategory.getId(), name);
-            Task<CategoryService.UpdateResult> task = new Task<>() {
-                @Override
-                protected CategoryService.UpdateResult call() throws SQLException {
-                    return categoryService.updateCategory(
-                            authenticatedSession, updatedCategory);
-                }
-            };
-            runTask(task, result -> {
-                switch (result) {
-                    case UPDATED -> {
-                        refreshCategories();
-                        showMessage(
-                                Alert.AlertType.INFORMATION,
-                                "Category updated",
-                                "Category was updated successfully.");
-                    }
-                    case UNCHANGED -> showMessage(
-                            Alert.AlertType.INFORMATION,
-                            "No changes",
-                            "No changes were made.");
-                }
-            });
+            runTask(
+                    updateTasks,
+                    () -> categoryService.updateCategory(
+                            authenticatedSession, updatedCategory),
+                    result -> {
+                        switch (result) {
+                            case UPDATED -> {
+                                refreshCategories();
+                                showMessage(
+                                        Alert.AlertType.INFORMATION,
+                                        "Category updated",
+                                        "Category was updated successfully.");
+                            }
+                            case UNCHANGED -> showMessage(
+                                    Alert.AlertType.INFORMATION,
+                                    "No changes",
+                                    "No changes were made.");
+                        }
+                    });
         });
     }
 
@@ -213,24 +215,22 @@ public class CategoryController {
             return;
         }
 
-        Task<Boolean> task = new Task<>() {
-            @Override
-            protected Boolean call() throws SQLException {
-                return categoryService.deleteCategory(
-                        authenticatedSession, selectedCategory.getId());
-            }
-        };
-        runTask(task, deleted -> {
-            if (!deleted) {
-                throw new IllegalStateException(
-                        "Category with ID " + selectedCategory.getId() + " does not exist.");
-            }
-            showMessage(
-                    Alert.AlertType.INFORMATION,
-                    "Category deleted",
-                    "Category '" + selectedCategory.getName() + "' was deleted.");
-            refreshCategories();
-        });
+        runTask(
+                deleteTasks,
+                () -> categoryService.deleteCategory(
+                        authenticatedSession, selectedCategory.getId()),
+                deleted -> {
+                    if (!deleted) {
+                        throw new IllegalStateException(
+                                "Category with ID " + selectedCategory.getId()
+                                        + " does not exist.");
+                    }
+                    showMessage(
+                            Alert.AlertType.INFORMATION,
+                            "Category deleted",
+                            "Category '" + selectedCategory.getName() + "' was deleted.");
+                    refreshCategories();
+                });
     }
 
     @FXML
@@ -300,7 +300,7 @@ public class CategoryController {
     }
 
     private void startSearchIfReady() {
-        if (!refreshRequested || operationInProgress || activeSearchTask != null) {
+        if (!refreshRequested || operationInProgress) {
             return;
         }
         refreshRequested = false;
@@ -311,82 +311,61 @@ public class CategoryController {
         CategoryDao.SortField requestedSortField = sortField;
         CategoryDao.SortDirection requestedSortDirection = sortDirection;
         statusLabel.setText("Loading categories...");
-        Task<CategoryPageResult> task = new Task<>() {
-            @Override
-            protected CategoryPageResult call() throws SQLException {
-                return categoryService.getCategoriesPage(
-                        query, page, pageSize, requestedSortField, requestedSortDirection);
-            }
-        };
-        activeSearchTask = task;
         setOperationInProgress(true);
-        task.setOnSucceeded(event -> {
-            activeSearchTask = null;
-            setOperationInProgress(false);
-            if (generation == searchGeneration) {
-                CategoryPageResult result = task.getValue();
-                pagination.setTotalItems(result.totalItems());
-                if (generation == searchGeneration) {
-                    applyingPageResult = true;
-                    try {
-                        categoryTable.getItems().setAll(result.categories());
-                    } finally {
-                        applyingPageResult = false;
+        searchTasks.submitSafely(
+                () -> categoryService.getCategoriesPage(
+                        query, page, pageSize, requestedSortField, requestedSortDirection),
+                result -> {
+                    setOperationInProgress(false);
+                    if (generation == searchGeneration) {
+                        pagination.setTotalItems(result.totalItems());
+                        if (generation == searchGeneration) {
+                            applyingPageResult = true;
+                            try {
+                                categoryTable.getItems().setAll(result.categories());
+                            } finally {
+                                applyingPageResult = false;
+                            }
+                            boolean hasQuery = query != null && !query.isBlank();
+                            emptyStateLabel.setText(hasQuery
+                                    ? "No categories match your search."
+                                    : "No categories found.");
+                            statusLabel.setText(result.totalItems() == 1
+                                    ? "1 category"
+                                    : result.totalItems() + " categories");
+                        }
                     }
-                    boolean hasQuery = query != null && !query.isBlank();
-                    emptyStateLabel.setText(hasQuery
-                            ? "No categories match your search."
-                            : "No categories found.");
-                    statusLabel.setText(result.totalItems() == 1
-                            ? "1 category"
-                            : result.totalItems() + " categories");
+                    startSearchIfReady();
+                },
+                failure -> {
+                    setOperationInProgress(false);
+                    if (generation == searchGeneration) {
+                        categoryTable.getItems().clear();
+                        pagination.setTotalItems(0);
+                        if (failure instanceof CancellationException) {
+                            statusLabel.setText("Category search cancelled.");
+                        } else {
+                            showFailure(failure);
+                        }
+                    }
+                    startSearchIfReady();
                 }
-            }
-            startSearchIfReady();
-        });
-        task.setOnFailed(event -> {
-            activeSearchTask = null;
-            setOperationInProgress(false);
-            if (generation == searchGeneration) {
-                Throwable failure = task.getException();
-                showFailure(failure == null
-                        ? new IllegalStateException("The category search failed.")
-                        : failure);
-            }
-            startSearchIfReady();
-        });
-        task.setOnCancelled(event -> {
-            activeSearchTask = null;
-            setOperationInProgress(false);
-            if (generation == searchGeneration) {
-                statusLabel.setText("Category search cancelled.");
-            }
-            startSearchIfReady();
-        });
-        try {
-            Thread worker = new Thread(task, "category-search");
-            worker.setDaemon(true);
-            worker.start();
-        } catch (RuntimeException exception) {
-            activeSearchTask = null;
-            setOperationInProgress(false);
-            LOGGER.log(Level.SEVERE, "Unable to start a category search.", exception);
-            String message = "Unable to search categories. Please try again.";
-            statusLabel.setText(message);
-            showMessage(Alert.AlertType.ERROR, "Category search unavailable", message);
-        }
+        );
     }
 
-    private <T> void runTask(Task<T> task, Consumer<T> onSuccess) {
+    private <T> void runTask(
+            LatestTaskRunner<T> runner,
+            Callable<T> work,
+            Consumer<T> onSuccess) {
         if (operationInProgress) {
             return;
         }
 
         setOperationInProgress(true);
-        task.setOnSucceeded(event -> {
+        runner.submitSafely(work, value -> {
             setOperationInProgress(false);
             try {
-                onSuccess.accept(task.getValue());
+                onSuccess.accept(value);
             } catch (RuntimeException exception) {
                 LOGGER.log(
                         Level.SEVERE,
@@ -398,34 +377,15 @@ public class CategoryController {
                 showMessage(Alert.AlertType.ERROR, "Display update failed", message);
             }
             startSearchIfReady();
-        });
-        task.setOnFailed(event -> {
+        }, failure -> {
             setOperationInProgress(false);
-            Throwable failure = task.getException();
-            if (failure == null) {
-                failure = new IllegalStateException("The category operation failed.");
+            if (failure instanceof CancellationException) {
+                statusLabel.setText("Category operation cancelled.");
+            } else {
+                showFailure(failure);
             }
-            showFailure(failure);
             startSearchIfReady();
         });
-        task.setOnCancelled(event -> {
-            setOperationInProgress(false);
-            statusLabel.setText("Category operation cancelled.");
-            startSearchIfReady();
-        });
-
-        try {
-            Thread worker = new Thread(task, "category-management");
-            worker.setDaemon(true);
-            worker.start();
-        } catch (RuntimeException exception) {
-            setOperationInProgress(false);
-            LOGGER.log(Level.SEVERE, "Unable to start a category operation.", exception);
-            String message = "Unable to start the category operation. Please try again.";
-            statusLabel.setText(message);
-            showMessage(Alert.AlertType.ERROR, "Category operation unavailable", message);
-            startSearchIfReady();
-        }
     }
 
     private void setOperationInProgress(boolean inProgress) {
@@ -474,5 +434,19 @@ public class CategoryController {
         alert.setHeaderText(null);
         alert.setContentText(message);
         alert.showAndWait();
+    }
+
+    @Override
+    public void dispose() {
+        searchGeneration++;
+        if (searchDebounce != null) {
+            searchDebounce.stop();
+        }
+        searchTasks.invalidate();
+        addTasks.invalidate();
+        updateTasks.invalidate();
+        deleteTasks.invalidate();
+        setOperationInProgress(false);
+        categoryTable.getItems().clear();
     }
 }

@@ -376,3 +376,43 @@
     -fx-padding: 18px;
     -fx-background-color: #ffffff;
 }
+
+.stock-movement-page {
+    -fx-spacing: 18px;
+}
+
+.stock-movement-actions {
+    -fx-padding: 10px;
+    -fx-background-color: #ffffff;
+    -fx-background-radius: 8px;
+    -fx-border-color: #e6ecf2;
+    -fx-border-radius: 8px;
+}
+
+.stock-movement-status {
+    -fx-font-size: 12px;
+    -fx-text-fill: #718198;
+}
+
+.dashboard-page {
+    -fx-spacing: 18px;
+}
+
+.dashboard-status {
+    -fx-font-size: 12px;
+    -fx-text-fill: #718198;
+}
+
+.dashboard-section {
+    -fx-padding: 14px;
+    -fx-background-color: #ffffff;
+    -fx-background-radius: 8px;
+    -fx-border-color: #e6ecf2;
+    -fx-border-radius: 8px;
+}
+
+.dashboard-section-title {
+    -fx-font-size: 15px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #34495e;
+}

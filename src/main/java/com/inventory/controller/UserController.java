@@ -20,7 +20,7 @@ import java.util.concurrent.Executor;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
-public class UserController {
+public class UserController implements DisposableController {
     private static final Logger LOGGER =
             Logger.getLogger(UserController.class.getName());
 
@@ -75,7 +75,7 @@ public class UserController {
         this(
                 userService,
                 authenticatedSession,
-                BackgroundTaskExecutor.daemonThreads("user-search"));
+                BackgroundTaskExecutor.shared());
     }
 
     UserController(
@@ -138,7 +138,7 @@ public class UserController {
         int pageSize = pagination.getPageSize();
 
         statusLabel.setText("Loading users...");
-        refreshTasks.submit(
+        refreshTasks.submitSafely(
                 () -> userService.getUsers(
                         authenticatedSession, query, role, page, pageSize),
                 result -> {
@@ -153,6 +153,8 @@ public class UserController {
                 },
                 failure -> {
                     LOGGER.log(Level.WARNING, "Unable to load users.", failure);
+                    pagination.setTotalItems(0);
+                    userTable.getItems().clear();
                     statusLabel.setText("Unable to load users.");
                     showDetails(null);
                 });
@@ -168,5 +170,12 @@ public class UserController {
 
     private String formatCreated(java.time.LocalDateTime createdAt) {
         return createdAt == null ? "—" : createdAt.toString().replace('T', ' ');
+    }
+
+    @Override
+    public void dispose() {
+        refreshTasks.invalidate();
+        userTable.getItems().clear();
+        showDetails(null);
     }
 }

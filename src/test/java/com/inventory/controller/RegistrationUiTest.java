@@ -7,6 +7,7 @@ import com.inventory.dao.SaleDao;
 import com.inventory.dao.SaleItemDao;
 import com.inventory.dao.StockMovementDao;
 import com.inventory.dao.UserDao;
+import com.inventory.model.Product;
 import com.inventory.model.User;
 import com.inventory.service.CategoryService;
 import com.inventory.service.ProductService;
@@ -30,6 +31,7 @@ import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.sql.SQLException;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
@@ -55,11 +57,20 @@ public final class RegistrationUiTest {
         ControlledTaskExecutor executor = new ControlledTaskExecutor();
         CountingUserService userService =
                 new CountingUserService(new InMemoryUserDao());
+        CountDownLatch dashboardRefreshAttempted = new CountDownLatch(1);
+        AtomicInteger dashboardRefreshCalls = new AtomicInteger();
         AtomicReference<Stage> stageReference = new AtomicReference<>();
         ControlledTaskExecutor.runOnFxAndWait(() -> {
             Stage stage = new Stage();
             try {
-                stage.setScene(new Scene(loadLogin(userService, executor), 480, 560));
+                stage.setScene(new Scene(
+                        loadLogin(
+                                userService,
+                                executor,
+                                dashboardRefreshAttempted,
+                                dashboardRefreshCalls),
+                        480,
+                        560));
                 stageReference.set(stage);
             } catch (IOException exception) {
                 throw new AssertionError("Login view could not be loaded.", exception);
@@ -155,6 +166,9 @@ public final class RegistrationUiTest {
         ControlledTaskExecutor.runOnFxAndWait(() ->
                 require(stage.getScene().getRoot().lookup("#categoriesButton") instanceof Button,
                         "Successful login opens the authenticated application."));
+        require(dashboardRefreshAttempted.await(5, TimeUnit.SECONDS)
+                        && dashboardRefreshCalls.get() == 1,
+                "Registration UI login Dashboard refresh stops before DAO access.");
 
         require(userService.registrationCalls.get() == 2,
                 "Only the failed and successful registration attempts ran.");
@@ -174,7 +188,11 @@ public final class RegistrationUiTest {
                 .setText("Ui-Test-Password-21!");
     }
 
-    private static Parent loadLogin(UserService userService, Executor executor)
+    private static Parent loadLogin(
+            UserService userService,
+            Executor executor,
+            CountDownLatch dashboardRefreshAttempted,
+            AtomicInteger dashboardRefreshCalls)
             throws IOException {
         CategoryDao categoryDao = new CategoryDao();
         ProductDao productDao = new ProductDao();
@@ -183,7 +201,15 @@ public final class RegistrationUiTest {
         StockMovementDao stockMovementDao = new StockMovementDao();
         CategoryService categoryService = new CategoryService(categoryDao);
         ProductService productService =
-                new ProductService(productDao, categoryDao, stockMovementDao);
+                new ProductService(productDao, categoryDao, stockMovementDao) {
+                    @Override
+                    public List<Product> getAllProducts() throws SQLException {
+                        dashboardRefreshCalls.incrementAndGet();
+                        dashboardRefreshAttempted.countDown();
+                        throw new SQLException(
+                                "Dashboard refresh is isolated from DAOs in this UI test.");
+                    }
+                };
         SaleService saleService =
                 new SaleService(productDao, saleDao, saleItemDao, stockMovementDao);
         FXMLLoader loader = new FXMLLoader(

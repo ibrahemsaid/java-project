@@ -3,15 +3,17 @@ package com.inventory.controller;
 import com.inventory.model.User;
 import com.inventory.dao.SaleDao;
 import com.inventory.dao.SaleItemDao;
+import com.inventory.dao.ProductDao;
+import com.inventory.dao.StockMovementDao;
 import com.inventory.service.CategoryService;
 import com.inventory.service.ProductService;
 import com.inventory.service.SaleService;
+import com.inventory.service.StockMovementService;
 import com.inventory.service.UserService;
 import com.inventory.dao.ReportDao;
 import com.inventory.service.ReportService;
 import javafx.fxml.FXML;
 import javafx.fxml.FXMLLoader;
-import javafx.concurrent.Task;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.scene.control.Alert;
@@ -23,11 +25,11 @@ import javafx.scene.control.TextField;
 import javafx.stage.Stage;
 
 import java.io.IOException;
-import java.security.GeneralSecurityException;
-import java.sql.SQLException;
+import java.net.URL;
 import java.util.Arrays;
 import java.util.Optional;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.Executor;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -44,6 +46,7 @@ public class LoginController {
     private final SaleItemDao saleItemDao;
     private final ReportService reportService;
     private final Executor backgroundExecutor;
+    private final LatestTaskRunner<Optional<User>> loginTasks;
 
     @FXML
     private TextField usernameField;
@@ -89,7 +92,7 @@ public class LoginController {
                 saleDao,
                 saleItemDao,
                 reportService,
-                BackgroundTaskExecutor.daemonThreads("login-authentication"));
+                BackgroundTaskExecutor.shared());
     }
 
     LoginController(
@@ -109,6 +112,7 @@ public class LoginController {
         this.saleItemDao = saleItemDao;
         this.reportService = Objects.requireNonNull(reportService);
         this.backgroundExecutor = Objects.requireNonNull(backgroundExecutor);
+        loginTasks = new LatestTaskRunner<>(this.backgroundExecutor);
     }
 
     @FXML
@@ -135,51 +139,43 @@ public class LoginController {
         char[] password = passwordText.toCharArray();
         setLoginInProgress(true);
         passwordField.clear();
-        feedbackLabel.setText("");
+        feedbackLabel.setText("Signing in...");
 
-        Task<Optional<User>> task = new Task<>() {
-            @Override
-            protected Optional<User> call()
-                    throws SQLException, GeneralSecurityException {
-                try {
-                    return userService.authenticate(usernameSnapshot, password);
-                } finally {
-                    Arrays.fill(password, '\0');
-                }
-            }
-        };
-        task.setOnSucceeded(event -> {
-            try {
-                Optional<User> authenticatedUser = task.getValue();
-                if (authenticatedUser.isEmpty()) {
-                    feedbackLabel.setText("Invalid username or password.");
-                    return;
-                }
+        loginTasks.submitSafely(
+                () -> {
+                    try {
+                        return userService.authenticate(usernameSnapshot, password);
+                    } finally {
+                        Arrays.fill(password, '\0');
+                    }
+                },
+                authenticatedUser -> {
+                    try {
+                        if (authenticatedUser.isEmpty()) {
+                            feedbackLabel.setText("Invalid username or password.");
+                            return;
+                        }
 
-                showMainView(authenticatedUser.get());
-            } catch (IOException | RuntimeException exception) {
-                LOGGER.log(Level.WARNING, "Unable to complete sign-in.", exception);
-                feedbackLabel.setText("Unable to sign in right now. Please try again later.");
-            } finally {
-                finishLogin(password);
-            }
-        });
-        task.setOnFailed(event -> {
-            LOGGER.log(Level.WARNING, "Unable to authenticate user.", task.getException());
-            feedbackLabel.setText("Unable to sign in right now. Please try again later.");
-            finishLogin(password);
-        });
-        task.setOnCancelled(event -> {
-            feedbackLabel.setText("Sign-in was cancelled. Please try again.");
-            finishLogin(password);
-        });
-        try {
-            backgroundExecutor.execute(task);
-        } catch (RuntimeException exception) {
-            LOGGER.log(Level.WARNING, "Unable to start sign-in task.", exception);
-            feedbackLabel.setText("Unable to sign in right now. Please try again later.");
-            finishLogin(password);
-        }
+                        showMainView(authenticatedUser.get());
+                    } catch (IOException | RuntimeException exception) {
+                        LOGGER.log(Level.WARNING, "Unable to complete sign-in.", exception);
+                        feedbackLabel.setText(
+                                "Unable to sign in right now. Please try again later.");
+                    } finally {
+                        finishLogin(password);
+                    }
+                },
+                failure -> {
+                    if (failure instanceof CancellationException) {
+                        feedbackLabel.setText(
+                                "Sign-in was cancelled. Please try again.");
+                    } else {
+                        LOGGER.log(Level.WARNING, "Unable to authenticate user.", failure);
+                        feedbackLabel.setText(
+                                "Unable to sign in right now. Please try again later.");
+                    }
+                    finishLogin(password);
+                });
     }
 
     @FXML
@@ -192,7 +188,9 @@ public class LoginController {
         feedbackLabel.getStyleClass().remove("feedback-success");
         try {
             FXMLLoader loader = new FXMLLoader(
-                    getClass().getResource("/com/inventory/view/register-view.fxml"));
+                    requireResource(
+                            "/com/inventory/view/register-view.fxml",
+                            "registration screen"));
             loader.setControllerFactory(controllerType -> {
                 if (controllerType == RegisterController.class) {
                     return new RegisterController(
@@ -212,7 +210,9 @@ public class LoginController {
             Stage stage = (Stage) registerLink.getScene().getWindow();
             Scene scene = new Scene(root, 480, 620);
             scene.getStylesheets().add(
-                    getClass().getResource("/com/inventory/css/login.css").toExternalForm());
+                    requireResource(
+                            "/com/inventory/css/login.css",
+                            "login stylesheet").toExternalForm());
             stage.setMinWidth(420);
             stage.setMinHeight(560);
             stage.setWidth(480);
@@ -234,7 +234,9 @@ public class LoginController {
 
     private void showMainView(User user) throws IOException {
         FXMLLoader loader = new FXMLLoader(
-                getClass().getResource("/com/inventory/view/main-view.fxml"));
+                requireResource(
+                        "/com/inventory/view/main-view.fxml",
+                        "main application screen"));
         loader.setControllerFactory(controllerType -> {
             if (controllerType == MainController.class) {
                 return new MainController(
@@ -244,7 +246,9 @@ public class LoginController {
                         saleDao,
                         saleItemDao,
                         userService,
-                        reportService);
+                        reportService,
+                        new StockMovementService(
+                                new ProductDao(), new StockMovementDao()));
             }
             throw new IllegalStateException(
                     "No controller factory is configured for " + controllerType.getName());
@@ -253,13 +257,16 @@ public class LoginController {
 
         Stage stage = (Stage) loginButton.getScene().getWindow();
         MainController mainController = loader.getController();
+        root.setUserData(mainController);
         mainController.initializeAuthenticatedSession(
                 new AuthenticatedSession(user.getId(), user.getUsername(), user.getRole()));
         mainController.setLogoutAction(() -> returnToLogin(stage));
 
         Scene scene = new Scene(root, 1100, 720);
         scene.getStylesheets().add(
-                getClass().getResource("/com/inventory/css/main.css").toExternalForm());
+                requireResource(
+                        "/com/inventory/css/main.css",
+                        "main stylesheet").toExternalForm());
 
         stage.setMinWidth(900);
         stage.setMinHeight(600);
@@ -285,7 +292,9 @@ public class LoginController {
     private boolean returnToLogin(Stage stage) {
         try {
             FXMLLoader loader = new FXMLLoader(
-                    getClass().getResource("/com/inventory/view/login-view.fxml"));
+                    requireResource(
+                            "/com/inventory/view/login-view.fxml",
+                            "login screen"));
             loader.setControllerFactory(controllerType -> {
                 if (controllerType == LoginController.class) {
                     return new LoginController(
@@ -305,7 +314,9 @@ public class LoginController {
 
             Scene scene = new Scene(root, 480, 560);
             scene.getStylesheets().add(
-                    getClass().getResource("/com/inventory/css/login.css").toExternalForm());
+                    requireResource(
+                            "/com/inventory/css/login.css",
+                            "login stylesheet").toExternalForm());
 
             stage.setMinWidth(420);
             stage.setMinHeight(500);
@@ -321,6 +332,16 @@ public class LoginController {
             alert.showAndWait();
             return false;
         }
+    }
+
+    private URL requireResource(String resourcePath, String description)
+            throws IOException {
+        URL resource = getClass().getResource(resourcePath);
+        if (resource == null) {
+            throw new IOException(
+                    "Missing application " + description + " resource: " + resourcePath);
+        }
+        return resource;
     }
 
 }

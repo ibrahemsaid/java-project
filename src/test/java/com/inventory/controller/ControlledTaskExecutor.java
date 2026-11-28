@@ -3,14 +3,14 @@ package com.inventory.controller;
 import javafx.application.Platform;
 
 import java.util.ArrayDeque;
-import java.util.Queue;
+import java.util.Deque;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 final class ControlledTaskExecutor implements Executor {
-    private final Queue<Runnable> tasks = new ArrayDeque<>();
+    private final Deque<Runnable> tasks = new ArrayDeque<>();
 
     @Override
     public synchronized void execute(Runnable command) {
@@ -30,6 +30,20 @@ final class ControlledTaskExecutor implements Executor {
             throw new AssertionError("No background task is queued.");
         }
         Thread worker = new Thread(task, "controlled-test-worker");
+        worker.setDaemon(true);
+        worker.start();
+        return worker;
+    }
+
+    Thread startLast() {
+        Runnable task;
+        synchronized (this) {
+            if (tasks.isEmpty()) {
+                throw new AssertionError("No background task is queued.");
+            }
+            task = tasks.pollLast();
+        }
+        Thread worker = new Thread(task, "controlled-test-worker-newer");
         worker.setDaemon(true);
         worker.start();
         return worker;
