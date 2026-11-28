@@ -366,11 +366,11 @@ Read [`TESTING.md`](TESTING.md) before running these, and never point them at da
 |---|---|
 | Farida Yasser Ahmed | Dashboard and main window |
 | Ahmed Saeed Gaber | Database & architecture, testing, final integration |
-| Ibrahim Said Ibrahim | Sales & invoices |
+| Habiba Moussa Guma | Sales & invoices |
 | Ahmed Hassan Mohamed | Reports |
 | Belal Mohamed Abdulkader | Login & users |
 | Heba Ahmed Mostafa | Stock movements |
-| Habiba Moussa Guma | Query features (search, filter, pagination) and authorization |
+| Ibrahim Said Ibrahim | Query features (search, filter, pagination) and authorization |
 | Sarah Sobhi Elsayed | Products & categories |
 
 ---
