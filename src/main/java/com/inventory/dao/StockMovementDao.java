@@ -1,7 +1,10 @@
 package com.inventory.dao;
 
 import com.inventory.model.StockMovement;
+import com.inventory.model.StockMovementReportRow;
 import com.inventory.model.StockMovementType;
+import com.inventory.service.StockMovementService;
+import com.inventory.service.StockMovementService.HistoryReadPermit;
 import com.inventory.util.DatabaseConnection;
 
 import java.sql.Connection;
@@ -11,8 +14,10 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.sql.Types;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 public class StockMovementDao {
     private static final String SELECT_COLUMNS = """
@@ -21,7 +26,39 @@ public class StockMovementDao {
             FROM stock_movements
             """;
 
-    public StockMovement save(StockMovement movement, Connection connection) throws SQLException {
+    private static final String REPORT_SELECT_COLUMNS = """
+            SELECT sm.id, sm.product_id, p.name AS product_name,
+                   sm.movement_type, sm.quantity_change,
+                   sm.quantity_before, sm.quantity_after,
+                   sm.user_id, u.username, sm.reason,
+                   sm.reference_sale_id, sm.created_at
+            FROM stock_movements sm
+            LEFT JOIN products p ON p.id = sm.product_id
+            LEFT JOIN users u ON u.id = sm.user_id
+            WHERE sm.created_at >= ? AND sm.created_at < ?
+            ORDER BY sm.created_at DESC, sm.id DESC
+            """;
+
+    private final ConnectionProvider connectionProvider;
+
+    public StockMovementDao() {
+        this(DatabaseConnection::getConnection);
+    }
+
+    StockMovementDao(ConnectionProvider connectionProvider) {
+        this.connectionProvider = Objects.requireNonNull(connectionProvider);
+    }
+
+    public StockMovement save(
+            StockMovement movement,
+            Connection connection,
+            StockMovementService.WritePermit permit) throws SQLException {
+        if (permit == null) {
+            throw new SecurityException(
+                    "Stock movements must be written through StockMovementService.");
+        }
+        Objects.requireNonNull(movement, "Stock movement must not be null.");
+        Objects.requireNonNull(connection, "Connection must not be null.");
         String sql = """
                 INSERT INTO stock_movements (
                     product_id, user_id, movement_type, quantity_change,
@@ -58,7 +95,8 @@ public class StockMovementDao {
         throw new SQLException("Inserting the stock movement did not return a generated ID.");
     }
 
-    public List<StockMovement> findAll() throws SQLException {
+    public List<StockMovement> findAll(HistoryReadPermit permit) throws SQLException {
+        requireHistoryReadPermit(permit);
         String sql = SELECT_COLUMNS
                 + " ORDER BY created_at DESC, id DESC";
         List<StockMovement> movements = new ArrayList<>();
@@ -74,7 +112,9 @@ public class StockMovementDao {
         return movements;
     }
 
-    public List<StockMovement> findByProductId(long productId) throws SQLException {
+    public List<StockMovement> findByProductId(
+            long productId, HistoryReadPermit permit) throws SQLException {
+        requireHistoryReadPermit(permit);
         String sql = SELECT_COLUMNS
                 + " WHERE product_id = ?"
                 + " ORDER BY created_at DESC, id DESC";
@@ -94,7 +134,9 @@ public class StockMovementDao {
         return movements;
     }
 
-    public List<StockMovement> findBySaleId(long saleId) throws SQLException {
+    public List<StockMovement> findBySaleId(
+            long saleId, HistoryReadPermit permit) throws SQLException {
+        requireHistoryReadPermit(permit);
         String sql = SELECT_COLUMNS
                 + " WHERE reference_sale_id = ?"
                 + " ORDER BY created_at DESC, id DESC";
@@ -112,6 +154,57 @@ public class StockMovementDao {
         }
 
         return movements;
+    }
+
+    public List<StockMovementReportRow> findReportRows(
+            HistoryReadPermit permit,
+            LocalDateTime startInclusive,
+            LocalDateTime endExclusive) throws SQLException {
+        requireHistoryReadPermit(permit);
+        Objects.requireNonNull(startInclusive, "Start date must not be null.");
+        Objects.requireNonNull(endExclusive, "End date must not be null.");
+        if (!startInclusive.isBefore(endExclusive)) {
+            throw new IllegalArgumentException(
+                    "Start date must be before the exclusive end date.");
+        }
+
+        List<StockMovementReportRow> rows = new ArrayList<>();
+        try (Connection connection = connectionProvider.getConnection();
+             PreparedStatement statement =
+                     connection.prepareStatement(REPORT_SELECT_COLUMNS)) {
+            statement.setTimestamp(1, Timestamp.valueOf(startInclusive));
+            statement.setTimestamp(2, Timestamp.valueOf(endExclusive));
+            try (ResultSet resultSet = statement.executeQuery()) {
+                while (resultSet.next()) {
+                    Timestamp createdAt = resultSet.getTimestamp("created_at");
+                    rows.add(new StockMovementReportRow(
+                            resultSet.getLong("id"),
+                            resultSet.getLong("product_id"),
+                            resultSet.getString("product_name"),
+                            StockMovementType.valueOf(
+                                    resultSet.getString("movement_type")),
+                            resultSet.getInt("quantity_change"),
+                            resultSet.getInt("quantity_before"),
+                            resultSet.getInt("quantity_after"),
+                            resultSet.getLong("user_id"),
+                            resultSet.getString("username"),
+                            resultSet.getString("reason"),
+                            resultSet.getObject("reference_sale_id", Long.class),
+                            createdAt == null ? null : createdAt.toLocalDateTime()));
+                }
+            }
+        }
+        return rows;
+    }
+
+    private void requireHistoryReadPermit(HistoryReadPermit permit) {
+        Objects.requireNonNull(
+                permit, "Stock movement history must be read through StockMovementService.");
+    }
+
+    @FunctionalInterface
+    interface ConnectionProvider {
+        Connection getConnection() throws SQLException;
     }
 
     private StockMovement mapStockMovement(ResultSet resultSet) throws SQLException {

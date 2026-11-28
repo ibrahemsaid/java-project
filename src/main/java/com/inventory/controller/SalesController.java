@@ -1,7 +1,5 @@
 package com.inventory.controller;
 
-import com.inventory.dao.SaleDao;
-import com.inventory.dao.SaleItemDao;
 import com.inventory.model.Product;
 import com.inventory.model.Sale;
 import com.inventory.model.SaleItem;
@@ -45,9 +43,7 @@ public class SalesController {
 
     private final ProductService productService;
     private final SaleService saleService;
-    private final SaleDao saleDao;
-    private final SaleItemDao saleItemDao;
-    private final long authenticatedUserId;
+    private final AuthenticatedSession authenticatedSession;
     private final Consumer<Boolean> checkoutStateChanged;
 
     private final ObservableList<Product> availableProducts =
@@ -179,18 +175,17 @@ public class SalesController {
     public SalesController(
             ProductService productService,
             SaleService saleService,
-            SaleDao saleDao,
-            SaleItemDao saleItemDao,
-            long authenticatedUserId,
+            AuthenticatedSession authenticatedSession,
             Consumer<Boolean> checkoutStateChanged) {
         this.productService = Objects.requireNonNull(productService);
         this.saleService = Objects.requireNonNull(saleService);
-        this.saleDao = Objects.requireNonNull(saleDao);
-        this.saleItemDao = Objects.requireNonNull(saleItemDao);
-        if (authenticatedUserId <= 0) {
-            throw new IllegalArgumentException("Authenticated user ID must be positive.");
+        this.authenticatedSession =
+                Objects.requireNonNull(authenticatedSession, "Authenticated session is required.");
+        if (authenticatedSession.getUserId() <= 0
+                || (!"ADMIN".equals(authenticatedSession.getRole())
+                        && !"USER".equals(authenticatedSession.getRole()))) {
+            throw new SecurityException("The authenticated session is invalid.");
         }
-        this.authenticatedUserId = authenticatedUserId;
         this.checkoutStateChanged =
                 Objects.requireNonNull(checkoutStateChanged, "Checkout state listener is required.");
     }
@@ -342,7 +337,7 @@ public class SalesController {
             @Override
             protected Sale call() throws SQLException {
                 return saleService.createSale(
-                        authenticatedUserId, confirmedCheckout.items());
+                        authenticatedSession, confirmedCheckout.items());
             }
         };
         runTask(
@@ -469,7 +464,7 @@ public class SalesController {
         Task<List<Sale>> task = new Task<>() {
             @Override
             protected List<Sale> call() throws SQLException {
-                return saleDao.findAll();
+                return saleService.getSales(authenticatedSession);
             }
         };
         runTask(task, sales -> {
@@ -534,7 +529,7 @@ public class SalesController {
         Task<List<SaleItem>> task = new Task<>() {
             @Override
             protected List<SaleItem> call() throws SQLException {
-                return saleItemDao.findBySaleId(sale.getId());
+                return saleService.getSaleItems(sale.getId(), authenticatedSession);
             }
         };
         runTask(task, items -> {

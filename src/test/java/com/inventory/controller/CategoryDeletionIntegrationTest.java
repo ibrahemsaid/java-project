@@ -1,4 +1,4 @@
-package com.inventory;
+package com.inventory.controller;
 
 import com.inventory.dao.CategoryDao;
 import com.inventory.dao.ProductDao;
@@ -9,14 +9,16 @@ import com.inventory.service.CategoryService;
 import java.math.BigDecimal;
 import java.sql.SQLException;
 import java.util.UUID;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
 
+@Tag("database-integration")
 public final class CategoryDeletionIntegrationTest {
-    private static final String ADMIN_ROLE = "ADMIN";
+    private static final AuthenticatedSession ADMIN_SESSION =
+            new AuthenticatedSession(1, "admin", "ADMIN");
 
-    private CategoryDeletionIntegrationTest() {
-    }
-
-    public static void main(String[] args) throws SQLException {
+    @Test
+    void rejectsDeletingCategoryReferencedByProduct() throws SQLException {
         CategoryDao categoryDao = new CategoryDao();
         ProductDao productDao = new ProductDao();
         CategoryService categoryService = new CategoryService(categoryDao);
@@ -27,7 +29,7 @@ public final class CategoryDeletionIntegrationTest {
         try {
             String suffix = UUID.randomUUID().toString().replace("-", "");
             category = categoryService.createCategory(
-                    ADMIN_ROLE, new Category("FK test category " + suffix));
+                    ADMIN_SESSION, new Category("FK test category " + suffix));
             product = new Product(
                     "FK test product " + suffix,
                     "FK-TEST-" + suffix,
@@ -41,7 +43,7 @@ public final class CategoryDeletionIntegrationTest {
             long categoryId = category.getId();
             expectExact(
                     CategoryService.CategoryInUseException.class,
-                    () -> categoryService.deleteCategory(ADMIN_ROLE, categoryId),
+                    () -> categoryService.deleteCategory(ADMIN_SESSION, categoryId),
                     "reject deletion of a category referenced by a product");
 
             System.out.println("Category deletion integration test passed.");
@@ -60,7 +62,7 @@ public final class CategoryDeletionIntegrationTest {
             if (category != null && category.getId() > 0) {
                 try {
                     if (categoryDao.findById(category.getId()).isPresent()) {
-                        categoryService.deleteCategory(ADMIN_ROLE, category.getId());
+                        categoryService.deleteCategory(ADMIN_SESSION, category.getId());
                     }
                 } catch (SQLException | RuntimeException | Error exception) {
                     if (cleanupFailure == null) {

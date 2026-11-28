@@ -45,6 +45,25 @@
     -fx-text-fill: #b42318;
 }
 
+.feedback-label.feedback-success {
+    -fx-text-fill: #067647;
+}
+
+.register-prompt {
+    -fx-font-size: 12px;
+    -fx-text-fill: #687889;
+}
+
+.register-link {
+    -fx-padding: 0;
+    -fx-font-size: 12px;
+    -fx-text-fill: #236b9b;
+}
+
+.register-link:hover {
+    -fx-text-fill: #1b587f;
+}
+
 .login-button {
     -fx-pref-height: 44px;
     -fx-background-color: #236b9b;
@@ -61,4 +80,20 @@
 
 .login-button:disabled {
     -fx-opacity: 0.7;
+}
+
+.back-button {
+    -fx-pref-height: 40px;
+    -fx-background-color: #ffffff;
+    -fx-border-color: #d6dee8;
+    -fx-border-radius: 6px;
+    -fx-background-radius: 6px;
+    -fx-text-fill: #34495e;
+    -fx-font-size: 13px;
+    -fx-font-weight: bold;
+    -fx-cursor: hand;
+}
+
+.back-button:hover {
+    -fx-background-color: #f1f5f9;
 }

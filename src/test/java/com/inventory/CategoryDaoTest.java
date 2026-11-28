@@ -6,12 +6,13 @@ import com.inventory.model.Category;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Optional;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
 
+@Tag("database-integration")
 public final class CategoryDaoTest {
-    private CategoryDaoTest() {
-    }
-
-    public static void main(String[] args) throws SQLException {
+    @Test
+    void categoryDaoCrudAgainstPreparedDatabase() throws SQLException {
         CategoryDao categoryDao = new CategoryDao();
         String originalName = "DAO integration test " + System.currentTimeMillis();
         String updatedName = originalName + " updated";

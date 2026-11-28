@@ -1,10 +1,14 @@
 package com.inventory.controller;
 
 import com.inventory.service.CategoryService;
+import com.inventory.dao.UserDao;
 import com.inventory.dao.SaleDao;
 import com.inventory.dao.SaleItemDao;
 import com.inventory.service.ProductService;
+import com.inventory.service.ReportService;
 import com.inventory.service.SaleService;
+import com.inventory.service.UserService;
+import com.inventory.dao.ReportDao;
 import javafx.fxml.FXMLLoader;
 import javafx.fxml.FXML;
 import javafx.scene.Parent;
@@ -24,13 +28,14 @@ import java.util.logging.Logger;
 
 public class MainController {
     private static final Logger LOGGER = Logger.getLogger(MainController.class.getName());
-    private static final String ADMIN_ROLE = "ADMIN";
 
     private final CategoryService categoryService;
     private final ProductService productService;
     private final SaleService saleService;
     private final SaleDao saleDao;
     private final SaleItemDao saleItemDao;
+    private final UserService userService;
+    private final ReportService reportService;
 
     @FXML
     private VBox contentArea;
@@ -66,9 +71,7 @@ public class MainController {
     private Button logoutButton;
 
     private List<Button> navigationButtons;
-    private long authenticatedUserId;
-    private String authenticatedUsername;
-    private String authenticatedRole;
+    private AuthenticatedSession authenticatedSession;
     private BooleanSupplier logoutAction;
     private boolean salesCheckoutInProgress;
 
@@ -78,11 +81,26 @@ public class MainController {
             SaleService saleService,
             SaleDao saleDao,
             SaleItemDao saleItemDao) {
+        this(categoryService, productService, saleService, saleDao, saleItemDao,
+                new UserService(new UserDao()),
+                new ReportService(new ReportDao()));
+    }
+
+    public MainController(
+            CategoryService categoryService,
+            ProductService productService,
+            SaleService saleService,
+            SaleDao saleDao,
+            SaleItemDao saleItemDao,
+            UserService userService,
+            ReportService reportService) {
         this.categoryService = Objects.requireNonNull(categoryService);
         this.productService = Objects.requireNonNull(productService);
         this.saleService = Objects.requireNonNull(saleService);
         this.saleDao = Objects.requireNonNull(saleDao);
         this.saleItemDao = Objects.requireNonNull(saleItemDao);
+        this.userService = Objects.requireNonNull(userService);
+        this.reportService = Objects.requireNonNull(reportService);
     }
 
     @FXML
@@ -92,24 +110,34 @@ public class MainController {
                 stockMovementsButton, usersButton, reportsButton);
         categoriesButton.setVisible(false);
         categoriesButton.setManaged(false);
+        usersButton.setVisible(false);
+        usersButton.setManaged(false);
+        reportsButton.setVisible(false);
+        reportsButton.setManaged(false);
         showDashboard();
         selectNavigationButton(dashboardButton);
     }
 
     public void initializeAuthenticatedUser(long userId, String username, String role) {
-        if (userId <= 0 || username == null || username.isBlank()
-                || role == null || role.isBlank()) {
-            throw new IllegalArgumentException("Authenticated user information is invalid.");
-        }
+        throw new UnsupportedOperationException(
+                "Use initializeAuthenticatedSession with a session created by successful login.");
+    }
 
-        authenticatedUserId = userId;
-        authenticatedUsername = username;
-        authenticatedRole = role;
-        usernameLabel.setText(authenticatedUsername);
-        roleLabel.setText(authenticatedRole);
-        boolean admin = isAdmin();
-        categoriesButton.setVisible(admin);
-        categoriesButton.setManaged(admin);
+    public void initializeAuthenticatedSession(AuthenticatedSession session) {
+        Objects.requireNonNull(session, "Authenticated session must not be null.");
+        if (!supportsCategories(session)) {
+            throw new SecurityException("The authenticated role cannot access Categories.");
+        }
+        authenticatedSession = session;
+        usernameLabel.setText(session.getUsername());
+        roleLabel.setText(session.getRole());
+        categoriesButton.setVisible(supportsCategories(session));
+        categoriesButton.setManaged(supportsCategories(session));
+        boolean admin = session.isAdmin();
+        usersButton.setVisible(admin);
+        usersButton.setManaged(admin);
+        reportsButton.setVisible(admin);
+        reportsButton.setManaged(admin);
     }
 
     public void setLogoutAction(BooleanSupplier logoutAction) {
@@ -130,8 +158,31 @@ public class MainController {
         if (salesCheckoutInProgress) {
             return;
         }
-        showComingSoon("Products");
-        selectNavigationButton(productsButton);
+        try {
+            FXMLLoader loader = new FXMLLoader(
+                    getClass().getResource("/com/inventory/view/products-view.fxml"));
+            loader.setControllerFactory(controllerType -> {
+                if (controllerType == ProductController.class) {
+                    return new ProductController(
+                            productService,
+                            categoryService,
+                            authenticatedSession);
+                }
+                throw new IllegalStateException(
+                        "No controller factory is configured for "
+                                + controllerType.getName());
+            });
+            Parent productsView = loader.load();
+            contentArea.getChildren().setAll(productsView);
+            selectNavigationButton(productsButton);
+        } catch (IOException | RuntimeException exception) {
+            LOGGER.log(Level.SEVERE, "Unable to open the Products screen.", exception);
+            Alert alert = new Alert(Alert.AlertType.ERROR);
+            alert.setTitle("Products unavailable");
+            alert.setHeaderText("Unable to open Products.");
+            alert.setContentText("Please try again later.");
+            alert.showAndWait();
+        }
     }
 
     @FXML
@@ -139,7 +190,7 @@ public class MainController {
         if (salesCheckoutInProgress) {
             return;
         }
-        if (!isAdmin()) {
+        if (!supportsCategories(authenticatedSession)) {
             showAccessDenied();
             return;
         }
@@ -149,7 +200,7 @@ public class MainController {
                     getClass().getResource("/com/inventory/view/categories-view.fxml"));
             loader.setControllerFactory(controllerType -> {
                 if (controllerType == CategoryController.class) {
-                    return new CategoryController(categoryService, authenticatedRole);
+                    return new CategoryController(categoryService, authenticatedSession);
                 }
                 throw new IllegalStateException(
                         "No controller factory is configured for "
@@ -177,9 +228,7 @@ public class MainController {
                     return new SalesController(
                             productService,
                             saleService,
-                            saleDao,
-                            saleItemDao,
-                            authenticatedUserId,
+                            authenticatedSession,
                             this::setSalesCheckoutInProgress);
                 }
                 throw new IllegalStateException(
@@ -213,8 +262,28 @@ public class MainController {
         if (salesCheckoutInProgress) {
             return;
         }
-        showComingSoon("Users");
-        selectNavigationButton(usersButton);
+        if (!isAdmin()) {
+            showAccessDeniedFor("Users");
+            return;
+        }
+        try {
+            FXMLLoader loader = new FXMLLoader(
+                    getClass().getResource("/com/inventory/view/users-view.fxml"));
+            loader.setControllerFactory(controllerType -> {
+                if (controllerType == UserController.class) {
+                    return new UserController(userService, authenticatedSession);
+                }
+                throw new IllegalStateException(
+                        "No controller factory is configured for "
+                                + controllerType.getName());
+            });
+            Parent usersView = loader.load();
+            contentArea.getChildren().setAll(usersView);
+            selectNavigationButton(usersButton);
+        } catch (IOException | RuntimeException exception) {
+            LOGGER.log(Level.SEVERE, "Unable to open the Users screen.", exception);
+            showModuleError("Users");
+        }
     }
 
     @FXML
@@ -222,8 +291,28 @@ public class MainController {
         if (salesCheckoutInProgress) {
             return;
         }
-        showComingSoon("Reports");
-        selectNavigationButton(reportsButton);
+        if (!isAdmin()) {
+            showAccessDeniedFor("Reports");
+            return;
+        }
+        try {
+            FXMLLoader loader = new FXMLLoader(
+                    getClass().getResource("/com/inventory/view/reports-view.fxml"));
+            loader.setControllerFactory(controllerType -> {
+                if (controllerType == ReportController.class) {
+                    return new ReportController(reportService, authenticatedSession);
+                }
+                throw new IllegalStateException(
+                        "No controller factory is configured for "
+                                + controllerType.getName());
+            });
+            Parent reportsView = loader.load();
+            contentArea.getChildren().setAll(reportsView);
+            selectNavigationButton(reportsButton);
+        } catch (IOException | RuntimeException exception) {
+            LOGGER.log(Level.SEVERE, "Unable to open the Reports screen.", exception);
+            showModuleError("Reports");
+        }
     }
 
     @FXML
@@ -290,21 +379,22 @@ public class MainController {
         contentArea.getChildren().setAll(title, placeholder);
     }
 
-    private boolean isAdmin() {
-        return ADMIN_ROLE.equals(authenticatedRole);
-    }
-
     private void showAccessDenied() {
         Label title = new Label("Categories");
         title.getStyleClass().add("page-title");
 
-        Label message = new Label("Only Admin users can manage categories.");
+        Label message = new Label("Sign in to view categories.");
         message.setId("accessDeniedMessage");
         message.getStyleClass().add("coming-soon-description");
 
         VBox accessDenied = new VBox(12, message);
         accessDenied.getStyleClass().add("coming-soon-card");
         contentArea.getChildren().setAll(title, accessDenied);
+    }
+
+    private boolean supportsCategories(AuthenticatedSession session) {
+        return session != null
+                && ("ADMIN".equals(session.getRole()) || "USER".equals(session.getRole()));
     }
 
     private void showNavigationError() {
@@ -315,6 +405,28 @@ public class MainController {
         alert.showAndWait();
     }
 
+    private void showAccessDeniedFor(String moduleName) {
+        Label title = new Label(moduleName);
+        title.getStyleClass().add("page-title");
+        Label message = new Label("Only Admin users can access " + moduleName + ".");
+        message.getStyleClass().add("coming-soon-description");
+        VBox accessDenied = new VBox(12, message);
+        accessDenied.getStyleClass().add("coming-soon-card");
+        contentArea.getChildren().setAll(title, accessDenied);
+    }
+
+    private void showModuleError(String moduleName) {
+        Alert alert = new Alert(Alert.AlertType.ERROR);
+        alert.setTitle(moduleName + " unavailable");
+        alert.setHeaderText("Unable to open " + moduleName + ".");
+        alert.setContentText("Please try again later.");
+        alert.showAndWait();
+    }
+
+    private boolean isAdmin() {
+        return authenticatedSession != null && authenticatedSession.isAdmin();
+    }
+
     private void selectNavigationButton(Button selectedButton) {
         for (Button button : navigationButtons) {
             button.getStyleClass().remove("selected");
@@ -323,11 +435,15 @@ public class MainController {
     }
 
     private void clearAuthenticatedUser() {
-        authenticatedUserId = 0;
-        authenticatedUsername = null;
-        authenticatedRole = null;
+        authenticatedSession = null;
         usernameLabel.setText("");
         roleLabel.setText("");
+        categoriesButton.setVisible(false);
+        categoriesButton.setManaged(false);
+        usersButton.setVisible(false);
+        usersButton.setManaged(false);
+        reportsButton.setVisible(false);
+        reportsButton.setManaged(false);
         logoutButton.setDisable(true);
     }
 

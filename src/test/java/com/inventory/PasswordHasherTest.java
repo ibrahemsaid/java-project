@@ -4,12 +4,11 @@ import com.inventory.util.PasswordHasher;
 
 import java.security.GeneralSecurityException;
 import java.util.Arrays;
+import org.junit.jupiter.api.Test;
 
 public final class PasswordHasherTest {
-    private PasswordHasherTest() {
-    }
-
-    public static void main(String[] args) throws GeneralSecurityException {
+    @Test
+    void verifiesPasswordHashingBehavior() throws GeneralSecurityException {
         char[] password = {'t', 'e', 's', 't', '-', 'p', 'a', 's', 's'};
         char[] incorrectPassword = {'w', 'r', 'o', 'n', 'g'};
         char[] emptyPassword = new char[0];

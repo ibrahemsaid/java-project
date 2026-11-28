@@ -1,6 +1,7 @@
-package com.inventory;
+package com.inventory.controller;
 
 import com.inventory.dao.CategoryDao;
+import com.inventory.dao.CategoryPageResult;
 import com.inventory.model.Category;
 import com.inventory.service.CategoryService;
 
@@ -10,56 +11,63 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import org.junit.jupiter.api.Test;
 
 public final class CategoryServiceAuthorizationTest {
-    private static final String ADMIN_ROLE = "ADMIN";
-    private static final String REGULAR_ROLE = "USER";
+    private static final AuthenticatedSession ADMIN_SESSION =
+            new AuthenticatedSession(1, "admin", "ADMIN");
+    private static final AuthenticatedSession USER_SESSION =
+            new AuthenticatedSession(2, "user", "USER");
 
-    private CategoryServiceAuthorizationTest() {
-    }
-
-    public static void main(String[] args) throws SQLException {
+    @Test
+    void verifiesCategoryAuthorizationAndValidation() throws SQLException {
         InMemoryCategoryDao dao = new InMemoryCategoryDao();
         CategoryService service = new CategoryService(dao);
 
         Category category = service.createCategory(
-                ADMIN_ROLE, new Category("  Office  "));
+                ADMIN_SESSION, new Category("  Office  "));
         require("Office".equals(category.getName()), "Category names are trimmed.");
         require(category.getId() > 0, "Admin can create a category.");
         require(
                 service.getAllCategories().size() == 1,
                 "Read-only category retrieval remains available.");
+        CategoryPageResult userSearch = service.getCategoriesPage(
+                "off", 1, 20, null, null);
+        require(userSearch.totalItems() == 1,
+                "USER can access partial category search.");
+        require(userSearch.categories().get(0).getId() == category.getId(),
+                "USER search returns the matching category.");
 
         expectExact(
                 IllegalArgumentException.class,
-                () -> service.createCategory(ADMIN_ROLE, new Category(null)),
+                () -> service.createCategory(ADMIN_SESSION, new Category(null)),
                 "reject null name");
         expectExact(
                 IllegalArgumentException.class,
-                () -> service.createCategory(ADMIN_ROLE, new Category(" \t ")),
+                () -> service.createCategory(ADMIN_SESSION, new Category(" \t ")),
                 "reject whitespace-only name");
         expectExact(
                 IllegalArgumentException.class,
-                () -> service.createCategory(ADMIN_ROLE, new Category("x".repeat(101))),
+                () -> service.createCategory(ADMIN_SESSION, new Category("x".repeat(101))),
                 "reject name longer than 100 characters");
 
         Category maximumLength = service.createCategory(
-                ADMIN_ROLE, new Category("x".repeat(100)));
+                ADMIN_SESSION, new Category("x".repeat(100)));
         require(maximumLength.getName().codePointCount(
                         0, maximumLength.getName().length()) == 100,
                 "A 100-character name is accepted.");
 
         expectExact(
                 IllegalArgumentException.class,
-                () -> service.createCategory(ADMIN_ROLE, new Category("office")),
+                () -> service.createCategory(ADMIN_SESSION, new Category("office")),
                 "reject duplicate name using database-style case-insensitive lookup");
 
         Category secondCategory = service.createCategory(
-                ADMIN_ROLE, new Category("Hardware"));
+                ADMIN_SESSION, new Category("Hardware"));
         int updateCallsBeforeExactNoOp = dao.updateCallCount;
         require(
                 service.updateCategory(
-                        ADMIN_ROLE, new Category(category.getId(), "Office"))
+                        ADMIN_SESSION, new Category(category.getId(), "Office"))
                         == CategoryService.UpdateResult.UNCHANGED,
                 "An identical name returns UNCHANGED.");
         require(
@@ -69,7 +77,7 @@ public final class CategoryServiceAuthorizationTest {
         int updateCallsBeforeCaseNoOp = dao.updateCallCount;
         require(
                 service.updateCategory(
-                        ADMIN_ROLE, new Category(category.getId(), "office"))
+                        ADMIN_SESSION, new Category(category.getId(), "office"))
                         == CategoryService.UpdateResult.UNCHANGED,
                 "A case-equivalent name returns UNCHANGED.");
         require(
@@ -78,7 +86,7 @@ public final class CategoryServiceAuthorizationTest {
 
         require(
                 service.updateCategory(
-                        ADMIN_ROLE, new Category(category.getId(), "\u2003Office\u2003"))
+                        ADMIN_SESSION, new Category(category.getId(), "\u2003Office\u2003"))
                         == CategoryService.UpdateResult.UNCHANGED,
                 "A name differing only by surrounding whitespace returns UNCHANGED.");
         require(
@@ -88,7 +96,7 @@ public final class CategoryServiceAuthorizationTest {
         int updateCallsBeforeRealUpdate = dao.updateCallCount;
         require(
                 service.updateCategory(
-                        ADMIN_ROLE, new Category(category.getId(), "Office Supplies"))
+                        ADMIN_SESSION, new Category(category.getId(), "Office Supplies"))
                         == CategoryService.UpdateResult.UPDATED,
                 "A changed name returns UPDATED.");
         require(
@@ -99,7 +107,7 @@ public final class CategoryServiceAuthorizationTest {
         expectExact(
                 IllegalArgumentException.class,
                 () -> service.updateCategory(
-                        ADMIN_ROLE, new Category(category.getId(), "hardware")),
+                        ADMIN_SESSION, new Category(category.getId(), "hardware")),
                 "reject update to another category's name");
         require(
                 dao.updateCallCount == updateCallsBeforeDuplicate,
@@ -107,64 +115,85 @@ public final class CategoryServiceAuthorizationTest {
         expectExact(
                 IllegalStateException.class,
                 () -> service.updateCategory(
-                        ADMIN_ROLE, new Category(Long.MAX_VALUE, "Missing")),
+                        ADMIN_SESSION, new Category(Long.MAX_VALUE, "Missing")),
                 "reject update to missing category");
         expectExact(
                 IllegalArgumentException.class,
                 () -> service.updateCategory(
-                        ADMIN_ROLE, new Category(category.getId(), null)),
+                        ADMIN_SESSION, new Category(category.getId(), null)),
                 "reject null update name");
         expectExact(
                 IllegalArgumentException.class,
                 () -> service.updateCategory(
-                        ADMIN_ROLE, new Category(category.getId(), " \t ")),
+                        ADMIN_SESSION, new Category(category.getId(), " \t ")),
                 "reject blank update name");
         expectExact(
                 IllegalArgumentException.class,
                 () -> service.updateCategory(
-                        ADMIN_ROLE, new Category(category.getId(), "x".repeat(101))),
+                        ADMIN_SESSION, new Category(category.getId(), "x".repeat(101))),
                 "reject update name longer than 100 characters");
         expectExact(
                 IllegalArgumentException.class,
-                () -> service.updateCategory(ADMIN_ROLE, null),
+                () -> service.updateCategory(ADMIN_SESSION, null),
                 "reject null category update");
         expectExact(
                 IllegalArgumentException.class,
                 () -> service.updateCategory(
-                        ADMIN_ROLE, new Category(0, "Invalid ID")),
+                        ADMIN_SESSION, new Category(0, "Invalid ID")),
                 "reject update with non-positive ID");
         expectExact(
                 IllegalStateException.class,
-                () -> service.deleteCategory(ADMIN_ROLE, Long.MAX_VALUE),
+                () -> service.deleteCategory(ADMIN_SESSION, Long.MAX_VALUE),
                 "reject delete of missing category");
 
         int writesBeforeUnauthorizedCalls = dao.writeCount;
         expectExact(
                 SecurityException.class,
-                () -> service.createCategory(REGULAR_ROLE, new Category("Denied create")),
+                () -> service.createCategory(USER_SESSION, new Category("Denied create")),
                 "deny regular-user create");
         expectExact(
                 SecurityException.class,
                 () -> service.updateCategory(
-                        REGULAR_ROLE, new Category(category.getId(), "Denied update")),
+                        USER_SESSION, new Category(category.getId(), "Denied update")),
                 "deny regular-user update");
         expectExact(
                 SecurityException.class,
-                () -> service.deleteCategory(REGULAR_ROLE, category.getId()),
+                () -> service.deleteCategory(USER_SESSION, category.getId()),
                 "deny regular-user delete");
         require(
                 dao.writeCount == writesBeforeUnauthorizedCalls,
                 "Unauthorized mutations do not reach the DAO.");
+        expectExact(
+                SecurityException.class,
+                () -> service.createCategory(null, new Category("Missing session")),
+                "reject missing session on create");
+        expectExact(
+                SecurityException.class,
+                () -> service.updateCategory(
+                        null, new Category(category.getId(), "Missing session")),
+                "reject missing session on update");
+        expectExact(
+                SecurityException.class,
+                () -> service.deleteCategory(null, category.getId()),
+                "reject missing session on delete");
+        expectExact(
+                IllegalArgumentException.class,
+                () -> new AuthenticatedSession(3, "forged", "SUPERADMIN"),
+                "reject unsupported role when creating a session");
+        expectExact(
+                SecurityException.class,
+                () -> new CategoryController(service, null),
+                "reject missing session when initializing Categories");
 
         dao.nextSaveFailure = new SQLException("simulated duplicate race", "23000", 1062);
         expectExact(
                 IllegalArgumentException.class,
-                () -> service.createCategory(ADMIN_ROLE, new Category("Concurrent duplicate")),
+                () -> service.createCategory(ADMIN_SESSION, new Category("Concurrent duplicate")),
                 "translate duplicate-key race");
 
         dao.nextSaveFailure = new SQLException("unrelated database failure", "HY000", 9999);
         expectSqlError(
-                () -> service.createCategory(ADMIN_ROLE, new Category("Unrelated failure")),
+                () -> service.createCategory(ADMIN_SESSION, new Category("Unrelated failure")),
                 9999,
                 "propagate unrelated database failures");
 
@@ -173,24 +202,26 @@ public final class CategoryServiceAuthorizationTest {
         expectExact(
                 IllegalArgumentException.class,
                 () -> service.updateCategory(
-                        ADMIN_ROLE, new Category(category.getId(), "Concurrent update duplicate")),
+                        ADMIN_SESSION,
+                        new Category(category.getId(), "Concurrent update duplicate")),
                 "translate duplicate-key update race");
 
         dao.referencedCategoryId = category.getId();
         expectExact(
                 CategoryService.CategoryInUseException.class,
-                () -> service.deleteCategory(ADMIN_ROLE, category.getId()),
+                () -> service.deleteCategory(ADMIN_SESSION, category.getId()),
                 "translate referenced-category restriction");
         dao.referencedCategoryId = 0;
 
         require(
-                service.deleteCategory(ADMIN_ROLE, maximumLength.getId()),
+                service.deleteCategory(ADMIN_SESSION, maximumLength.getId()),
                 "Admin can delete an unused category.");
         dao.deleteBeforeNextUpdateId = secondCategory.getId();
         expectExact(
                 IllegalStateException.class,
                 () -> service.updateCategory(
-                        ADMIN_ROLE, new Category(secondCategory.getId(), "Hardware Revised")),
+                        ADMIN_SESSION,
+                        new Category(secondCategory.getId(), "Hardware Revised")),
                 "reject an update when the category is deleted concurrently");
 
         System.out.println("CategoryService authorization and validation checks passed.");
@@ -261,6 +292,25 @@ public final class CategoryServiceAuthorizationTest {
                 result.add(copy(category));
             }
             return result;
+        }
+
+        @Override
+        public CategoryPageResult findPage(
+                String query,
+                int page,
+                int pageSize,
+                SortField sortField,
+                SortDirection sortDirection) {
+            String normalizedQuery = query == null ? "" : query.strip();
+            List<Category> matches = categories.values().stream()
+                    .filter(category -> normalizedQuery.isEmpty()
+                            || category.getName().toLowerCase()
+                                    .contains(normalizedQuery.toLowerCase()))
+                    .map(this::copy)
+                    .toList();
+            int start = Math.min(matches.size(), (page - 1) * pageSize);
+            int end = Math.min(matches.size(), start + pageSize);
+            return new CategoryPageResult(matches.subList(start, end), matches.size());
         }
 
         @Override

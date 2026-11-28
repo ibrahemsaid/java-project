@@ -2,6 +2,7 @@ package com.inventory;
 
 import com.inventory.controller.MainController;
 import com.inventory.controller.SalesController;
+import com.inventory.controller.AuthenticatedSession;
 import com.inventory.dao.CategoryDao;
 import com.inventory.dao.ProductDao;
 import com.inventory.dao.SaleDao;
@@ -37,14 +38,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import org.junit.jupiter.api.Test;
 
 public final class SalesUiTest {
     private static final long TEST_TIMEOUT_SECONDS = 10;
 
-    private SalesUiTest() {
-    }
-
-    public static void main(String[] args) throws Exception {
+    @Test
+    void verifiesSalesNavigationAuthorizationAndCheckoutUi() throws Exception {
         CountDownLatch startupCompleted = new CountDownLatch(1);
         AtomicReference<Parent> rootReference = new AtomicReference<>();
         AtomicReference<MainPageFixture> pageFixtureReference = new AtomicReference<>();
@@ -90,6 +90,7 @@ public final class SalesUiTest {
             awaitFxCondition(
                     () -> tableSize(root, "#invoiceItemsTable") == 2,
                     "Selected invoice details did not load.");
+            verifyInvoiceAuthorizationPropagation(pageFixtureReference.get());
             verifyInvoiceSelectionRace(root, pageFixtureReference.get());
 
             runOnFxAndWait(() -> {
@@ -142,17 +143,30 @@ public final class SalesUiTest {
         CountDownLatch slowInvoiceLookupStarted = new CountDownLatch(1);
         CountDownLatch releaseSlowInvoiceLookup = new CountDownLatch(1);
         CountDownLatch slowInvoiceLookupFinished = new CountDownLatch(1);
+        AtomicInteger invoiceListServiceCalls = new AtomicInteger();
+        AtomicInteger invoiceItemsServiceCalls = new AtomicInteger();
+        AtomicReference<AuthenticatedSession> invoiceListServiceSession =
+                new AtomicReference<>();
+        AtomicReference<AuthenticatedSession> invoiceItemsServiceSession =
+                new AtomicReference<>();
+        AtomicReference<AuthenticatedSession> invoiceListDaoSession =
+                new AtomicReference<>();
+        AtomicReference<AuthenticatedSession> invoiceItemsDaoSession =
+                new AtomicReference<>();
 
         ProductDao productDao = new ProductDao();
         SaleDao saleDao = new SaleDao() {
             @Override
-            public List<Sale> findAll() {
+            public List<Sale> findVisibleTo(AuthenticatedSession session) {
+                invoiceListDaoSession.set(session);
                 return List.of(invoice41, invoice42);
             }
         };
         SaleItemDao saleItemDao = new SaleItemDao() {
             @Override
-            public List<SaleItem> findBySaleId(long saleId) throws SQLException {
+            public List<SaleItem> findBySaleId(
+                    long saleId, AuthenticatedSession session) throws SQLException {
+                invoiceItemsDaoSession.set(session);
                 if (saleId == invoice41.getId()) {
                     slowInvoiceLookupStarted.countDown();
                     try {
@@ -182,8 +196,23 @@ public final class SalesUiTest {
         SaleService saleService = new SaleService(
                 productDao, saleDao, saleItemDao, stockMovementDao) {
             @Override
+            public List<Sale> getSales(AuthenticatedSession session) throws SQLException {
+                invoiceListServiceCalls.incrementAndGet();
+                invoiceListServiceSession.set(session);
+                return super.getSales(session);
+            }
+
+            @Override
+            public List<SaleItem> getSaleItems(
+                    long saleId, AuthenticatedSession session) throws SQLException {
+                invoiceItemsServiceCalls.incrementAndGet();
+                invoiceItemsServiceSession.set(session);
+                return super.getSaleItems(saleId, session);
+            }
+
+            @Override
             public Sale createSale(
-                    long authenticatedUserId,
+                    AuthenticatedSession session,
                     java.util.Collection<RequestedSaleItem> requestedItems)
                     throws SQLException {
                 saleServiceCalls.incrementAndGet();
@@ -194,6 +223,7 @@ public final class SalesUiTest {
         FXMLLoader loader = new FXMLLoader(
                 SalesUiTest.class.getResource("/com/inventory/view/main-view.fxml"));
         CategoryService categoryService = new CategoryService(new CategoryDao());
+        AuthenticatedSession session = authenticatedSession(7, "cashier", "USER");
         loader.setControllerFactory(controllerType -> {
             if (controllerType == MainController.class) {
                 return new MainController(
@@ -209,13 +239,20 @@ public final class SalesUiTest {
         });
         Parent root = loader.load();
         MainController mainController = loader.getController();
-        mainController.initializeAuthenticatedUser(7, "cashier", "USER");
+        mainController.initializeAuthenticatedSession(session);
         root.setUserData(mainController);
         return new MainPageFixture(
                 root,
                 slowInvoiceLookupStarted,
                 releaseSlowInvoiceLookup,
-                slowInvoiceLookupFinished);
+                slowInvoiceLookupFinished,
+                session,
+                invoiceListServiceCalls,
+                invoiceItemsServiceCalls,
+                invoiceListServiceSession,
+                invoiceItemsServiceSession,
+                invoiceListDaoSession,
+                invoiceItemsDaoSession);
     }
 
     private static VBox getContentArea(Parent root) throws ReflectiveOperationException {
@@ -225,6 +262,18 @@ public final class SalesUiTest {
         Field field = MainController.class.getDeclaredField("contentArea");
         field.setAccessible(true);
         return (VBox) field.get(controller);
+    }
+
+    private static AuthenticatedSession authenticatedSession(
+            long userId, String username, String role) {
+        try {
+            var constructor = AuthenticatedSession.class.getDeclaredConstructor(
+                    long.class, String.class, String.class);
+            constructor.setAccessible(true);
+            return constructor.newInstance(userId, username, role);
+        } catch (ReflectiveOperationException exception) {
+            throw new AssertionError("Could not create the test authenticated session.", exception);
+        }
     }
 
     private static void verifyInvoiceSnapshots(Parent root) {
@@ -251,6 +300,19 @@ public final class SalesUiTest {
                 "Legacy null snapshot values display a safe fallback.");
         Label selectedTotal = (Label) root.lookup("#selectedInvoiceTotalLabel");
         require("25.00".equals(selectedTotal.getText()), "Selected invoice total is displayed.");
+    }
+
+    private static void verifyInvoiceAuthorizationPropagation(MainPageFixture fixture) {
+        require(fixture.invoiceListServiceCalls().get() > 0,
+                "Invoice listing must use the authorized SaleService API.");
+        require(fixture.invoiceItemsServiceCalls().get() > 0,
+                "Invoice details must use the authorized SaleService API.");
+        require(fixture.invoiceListServiceSession().get() == fixture.session()
+                        && fixture.invoiceListDaoSession().get() == fixture.session(),
+                "Invoice listing must propagate the authenticated session through Service to DAO.");
+        require(fixture.invoiceItemsServiceSession().get() == fixture.session()
+                        && fixture.invoiceItemsDaoSession().get() == fixture.session(),
+                "Invoice details must propagate the authenticated session through Service to DAO.");
     }
 
     private static void verifyInvoiceSelectionRace(Parent root, MainPageFixture fixture)
@@ -406,8 +468,9 @@ public final class SalesUiTest {
 
         require(!fixture.navigationLocked().get(),
                 "Navigation is restored after the sale transaction completes.");
-        require(fixture.lastUserId().get() == 7,
-                "Checkout passes the authenticated user ID to SaleService.");
+        require(fixture.lastSession().get() == fixture.session()
+                        && fixture.lastSession().get().getUserId() == 7,
+                "Checkout passes the authenticated session to SaleService.");
         List<SaleService.RequestedSaleItem> requestedItems = fixture.lastRequest().get();
         require(requestedItems.size() == 1
                         && requestedItems.get(0).productId() == 8
@@ -425,7 +488,7 @@ public final class SalesUiTest {
             private final AtomicInteger historyReads = new AtomicInteger();
 
             @Override
-            public List<Sale> findAll() throws SQLException {
+            public List<Sale> findVisibleTo(AuthenticatedSession session) throws SQLException {
                 if (historyReads.incrementAndGet() == 1) {
                     return List.of();
                 }
@@ -448,22 +511,23 @@ public final class SalesUiTest {
             }
         };
         AtomicInteger serviceCalls = new AtomicInteger();
-        AtomicReference<Long> lastUserId = new AtomicReference<>();
+        AtomicReference<AuthenticatedSession> lastSession = new AtomicReference<>();
         AtomicReference<List<SaleService.RequestedSaleItem>> lastRequest =
                 new AtomicReference<>(List.of());
         CountDownLatch firstSaleStarted = new CountDownLatch(1);
         CountDownLatch releaseFirstSale = new CountDownLatch(1);
         AtomicBoolean confirmCheckout = new AtomicBoolean();
         AtomicBoolean navigationLocked = new AtomicBoolean();
+        AuthenticatedSession session = authenticatedSession(7, "cashier", "USER");
         SaleService saleService = new SaleService(
                 productDao, saleDao, saleItemDao, stockMovementDao) {
             @Override
             public Sale createSale(
-                    long authenticatedUserId,
+                    AuthenticatedSession authenticatedSession,
                     java.util.Collection<RequestedSaleItem> requestedItems)
                     throws SQLException {
                 int callNumber = serviceCalls.incrementAndGet();
-                lastUserId.set(authenticatedUserId);
+                lastSession.set(authenticatedSession);
                 lastRequest.set(List.copyOf(requestedItems));
                 if (callNumber == 1) {
                     firstSaleStarted.countDown();
@@ -484,7 +548,7 @@ public final class SalesUiTest {
                 }
                 return new Sale(
                         77,
-                        authenticatedUserId,
+                        authenticatedSession.getUserId(),
                         LocalDateTime.of(2026, 11, 29, 12, 0),
                         new BigDecimal("27.00"));
             }
@@ -492,9 +556,7 @@ public final class SalesUiTest {
         SalesController controller = new TestSalesController(
                 productService,
                 saleService,
-                saleDao,
-                saleItemDao,
-                7,
+                session,
                 confirmCheckout,
                 navigationLocked);
         FXMLLoader loader = new FXMLLoader(
@@ -512,12 +574,13 @@ public final class SalesUiTest {
         return new CheckoutFixture(
                 root,
                 serviceCalls,
-                lastUserId,
+                lastSession,
                 lastRequest,
                 firstSaleStarted,
                 releaseFirstSale,
                 confirmCheckout,
-                navigationLocked);
+                navigationLocked,
+                session);
     }
 
     private static void selectInvoice(Parent root, long invoiceId) {
@@ -708,18 +771,26 @@ public final class SalesUiTest {
             Parent mainRoot,
             CountDownLatch slowInvoiceLookupStarted,
             CountDownLatch releaseSlowInvoiceLookup,
-            CountDownLatch slowInvoiceLookupFinished) {
+            CountDownLatch slowInvoiceLookupFinished,
+            AuthenticatedSession session,
+            AtomicInteger invoiceListServiceCalls,
+            AtomicInteger invoiceItemsServiceCalls,
+            AtomicReference<AuthenticatedSession> invoiceListServiceSession,
+            AtomicReference<AuthenticatedSession> invoiceItemsServiceSession,
+            AtomicReference<AuthenticatedSession> invoiceListDaoSession,
+            AtomicReference<AuthenticatedSession> invoiceItemsDaoSession) {
     }
 
     private record CheckoutFixture(
             Parent root,
             AtomicInteger serviceCalls,
-            AtomicReference<Long> lastUserId,
+            AtomicReference<AuthenticatedSession> lastSession,
             AtomicReference<List<SaleService.RequestedSaleItem>> lastRequest,
             CountDownLatch firstSaleStarted,
             CountDownLatch releaseFirstSale,
             AtomicBoolean confirmCheckout,
-            AtomicBoolean navigationLocked) {
+            AtomicBoolean navigationLocked,
+            AuthenticatedSession session) {
     }
 
     private static final class TestSalesController extends SalesController {
@@ -728,17 +799,13 @@ public final class SalesUiTest {
         private TestSalesController(
                 ProductService productService,
                 SaleService saleService,
-                SaleDao saleDao,
-                SaleItemDao saleItemDao,
-                long authenticatedUserId,
+                AuthenticatedSession authenticatedSession,
                 AtomicBoolean confirmCheckout,
                 AtomicBoolean navigationLocked) {
             super(
                     productService,
                     saleService,
-                    saleDao,
-                    saleItemDao,
-                    authenticatedUserId,
+                    authenticatedSession,
                     navigationLocked::set);
             this.confirmCheckout = confirmCheckout;
         }

@@ -1,5 +1,6 @@
 package com.inventory;
 
+import com.inventory.controller.AuthenticatedSession;
 import com.inventory.dao.CategoryDao;
 import com.inventory.dao.ProductDao;
 import com.inventory.dao.SaleDao;
@@ -12,6 +13,7 @@ import com.inventory.model.SaleItem;
 import com.inventory.model.StockMovement;
 import com.inventory.model.StockMovementType;
 import com.inventory.service.SaleService;
+import com.inventory.service.StockMovementService;
 import com.inventory.util.DatabaseConnection;
 
 import java.io.IOException;
@@ -29,30 +31,33 @@ import java.util.List;
 import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
 
+@Tag("database-integration")
 public final class SaleServiceIntegrationTest {
     private static final String EXPECTED_DATABASE =
             System.getProperty("sale.integration.database");
     private static final String ROLLBACK_FAILURE_MESSAGE =
             "Intentional failure after inserting the second stock movement.";
 
-    private SaleServiceIntegrationTest() {
-    }
-
-    public static void main(String[] args) throws SQLException {
+    @Test
+    void saleTransactionAgainstPreparedDatabase() throws SQLException {
         requireExplicitTestDatabase();
         requireConfiguredDatabase();
         long userId = findExistingUserId();
         long categoryId = findExistingCategoryId();
+        AuthenticatedSession session = authenticatedSession(userId);
 
-        testSuccessfulSale(userId, categoryId);
-        testInsufficientStockDoesNotWrite(userId, categoryId);
-        testLaterMovementFailureRollsBack(userId, categoryId);
+        testSuccessfulSale(userId, categoryId, session);
+        testInsufficientStockDoesNotWrite(userId, categoryId, session);
+        testLaterMovementFailureRollsBack(userId, categoryId, session);
 
         System.out.println("SaleService MySQL integration tests passed.");
     }
 
-    private static void testSuccessfulSale(long userId, long categoryId) throws SQLException {
+    private static void testSuccessfulSale(
+            long userId, long categoryId, AuthenticatedSession session) throws SQLException {
         TestRecords records = new TestRecords();
         withCleanup(records, () -> {
             List<Product> products = createFixtureProducts(records, categoryId, 10, 8);
@@ -65,9 +70,11 @@ public final class SaleServiceIntegrationTest {
             ProductDao productDao = new ProductDao();
             SaleService service =
                     new SaleService(productDao, saleDao, saleItemDao, stockMovementDao);
+            StockMovementService movementService =
+                    new StockMovementService(productDao, stockMovementDao);
 
             Sale sale = service.createSale(
-                    userId,
+                    session,
                     List.of(
                             requested(first.getId(), 3),
                             requested(second.getId(), 2)));
@@ -77,12 +84,12 @@ public final class SaleServiceIntegrationTest {
             require(sale.getUserId() == userId, "Returned sale has the wrong user ID.");
             requireAmount(sale.getTotalAmount(), "25.00", "Returned sale total");
 
-            Sale persistedSale = saleDao.findById(sale.getId())
+            Sale persistedSale = saleDao.findById(sale.getId(), session)
                     .orElseThrow(() -> new AssertionError("Persisted sale was not found."));
             require(persistedSale.getUserId() == userId, "Persisted sale has the wrong user ID.");
             requireAmount(persistedSale.getTotalAmount(), "25.00", "Persisted sale total");
 
-            List<SaleItem> items = saleItemDao.findBySaleId(sale.getId());
+            List<SaleItem> items = saleItemDao.findBySaleId(sale.getId(), session);
             require(items.size() == 2, "Expected two persisted sale items.");
             requireSaleItem(
                     findSaleItem(items, first.getId()), sale.getId(), first.getId(),
@@ -118,7 +125,7 @@ public final class SaleServiceIntegrationTest {
             requireAmount(renamedFirst.getSellingPrice(), "6.75",
                     "Updated first product selling price");
 
-            List<SaleItem> reloadedItems = saleItemDao.findBySaleId(sale.getId());
+            List<SaleItem> reloadedItems = saleItemDao.findBySaleId(sale.getId(), session);
             require(reloadedItems.size() == 2,
                     "Expected two sale items after updating the product.");
             requireSaleItem(
@@ -128,7 +135,8 @@ public final class SaleServiceIntegrationTest {
                     findSaleItem(reloadedItems, second.getId()), sale.getId(), second.getId(),
                     2, second.getName(), second.getCode(), "5.00", "10.00");
 
-            List<StockMovement> movements = stockMovementDao.findBySaleId(sale.getId());
+            List<StockMovement> movements =
+                    movementService.getMovementsBySaleId(session, sale.getId());
             require(movements.size() == 2, "Expected two persisted SALE movements.");
             requireMovement(
                     findMovement(movements, first.getId()), sale.getId(), userId,
@@ -141,7 +149,8 @@ public final class SaleServiceIntegrationTest {
         });
     }
 
-    private static void testInsufficientStockDoesNotWrite(long userId, long categoryId)
+    private static void testInsufficientStockDoesNotWrite(
+            long userId, long categoryId, AuthenticatedSession session)
             throws SQLException {
         TestRecords records = new TestRecords();
         withCleanup(records, () -> {
@@ -155,10 +164,12 @@ public final class SaleServiceIntegrationTest {
             ProductDao productDao = new ProductDao();
             SaleService service =
                     new SaleService(productDao, saleDao, saleItemDao, stockMovementDao);
+            StockMovementService movementService =
+                    new StockMovementService(productDao, stockMovementDao);
 
             try {
                 service.createSale(
-                        userId,
+                        session,
                         List.of(
                                 requested(first.getId(), 2),
                                 requested(second.getId(), 2)));
@@ -178,15 +189,17 @@ public final class SaleServiceIntegrationTest {
                     productDao.findById(second.getId()).orElseThrow().getQuantity() == 1,
                     "Second product stock changed after insufficient-stock rejection.");
             require(
-                    stockMovementDao.findByProductId(first.getId()).isEmpty()
-                            && stockMovementDao.findByProductId(second.getId()).isEmpty(),
+                    movementService.getMovementsByProductId(session, first.getId()).isEmpty()
+                            && movementService.getMovementsByProductId(session, second.getId())
+                                    .isEmpty(),
                     "A stock movement was created despite insufficient stock.");
 
             System.out.println("PASS: insufficient stock caused no sale, stock, or movement writes.");
         });
     }
 
-    private static void testLaterMovementFailureRollsBack(long userId, long categoryId)
+    private static void testLaterMovementFailureRollsBack(
+            long userId, long categoryId, AuthenticatedSession session)
             throws SQLException {
         TestRecords records = new TestRecords();
         withCleanup(records, () -> {
@@ -201,10 +214,12 @@ public final class SaleServiceIntegrationTest {
             ProductDao productDao = new ProductDao();
             SaleService service =
                     new SaleService(productDao, saleDao, saleItemDao, stockMovementDao);
+            StockMovementService movementService =
+                    new StockMovementService(productDao, stockMovementDao);
 
             try {
                 service.createSale(
-                        userId,
+                        session,
                         List.of(
                                 requested(first.getId(), 3),
                                 requested(second.getId(), 2)));
@@ -223,10 +238,10 @@ public final class SaleServiceIntegrationTest {
                     "Both inserted movement IDs were not tracked before the injected failure.");
 
             long saleId = records.saleIds.iterator().next();
-            require(saleDao.findById(saleId).isEmpty(), "Sale remained after rollback.");
-            require(saleItemDao.findBySaleId(saleId).isEmpty(),
+            require(saleDao.findById(saleId, session).isEmpty(), "Sale remained after rollback.");
+            require(saleItemDao.findBySaleId(saleId, session).isEmpty(),
                     "Sale items remained after rollback.");
-            require(stockMovementDao.findBySaleId(saleId).isEmpty(),
+            require(movementService.getMovementsBySaleId(session, saleId).isEmpty(),
                     "Sale movements remained after rollback.");
             require(
                     !recordExists("sale_items", records.saleItemIds),
@@ -397,6 +412,17 @@ public final class SaleServiceIntegrationTest {
     private static SaleService.RequestedSaleItem requested(long productId, int quantity) {
         return new SaleService.RequestedSaleItem(
                 productId, quantity, new BigDecimal("5.00"));
+    }
+
+    private static AuthenticatedSession authenticatedSession(long userId) {
+        try {
+            var constructor = AuthenticatedSession.class.getDeclaredConstructor(
+                    long.class, String.class, String.class);
+            constructor.setAccessible(true);
+            return constructor.newInstance(userId, "integration-user", "USER");
+        } catch (ReflectiveOperationException exception) {
+            throw new AssertionError("Could not create an authenticated test session.", exception);
+        }
     }
 
     private static SaleItem findSaleItem(List<SaleItem> items, long productId) {
@@ -641,11 +667,13 @@ public final class SaleServiceIntegrationTest {
         }
 
         @Override
-        public StockMovement save(StockMovement movement, Connection connection)
-                throws SQLException {
+        public StockMovement save(
+                StockMovement movement,
+                Connection connection,
+                StockMovementService.WritePermit permit) throws SQLException {
             int currentSaveCall = ++saveCalls;
             try {
-                StockMovement saved = super.save(movement, connection);
+                StockMovement saved = super.save(movement, connection, permit);
                 if (currentSaveCall == failOnSaveCall) {
                     throw new SQLException(ROLLBACK_FAILURE_MESSAGE);
                 }

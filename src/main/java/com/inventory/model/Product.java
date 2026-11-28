@@ -11,6 +11,7 @@ public class Product {
     private BigDecimal sellingPrice;
     private int quantity;
     private int minimumStock;
+    private String categoryName;
 
     public Product() {
     }
@@ -107,6 +108,14 @@ public class Product {
 
     public void setMinimumStock(int minimumStock) {
         this.minimumStock = minimumStock;
+    }
+
+    public String getCategoryName() {
+        return categoryName;
+    }
+
+    public void setCategoryName(String categoryName) {
+        this.categoryName = categoryName;
     }
 
     @Override

@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<?import javafx.geometry.Insets?>
+<?import javafx.scene.control.Button?>
+<?import javafx.scene.control.Label?>
+<?import javafx.scene.control.PasswordField?>
+<?import javafx.scene.control.TextField?>
+<?import javafx.scene.layout.StackPane?>
+<?import javafx.scene.layout.VBox?>
+
+<StackPane xmlns:fx="http://javafx.com/fxml/1"
+           fx:controller="com.inventory.controller.RegisterController"
+           prefWidth="480.0"
+           prefHeight="620.0"
+           minWidth="420.0"
+           minHeight="560.0"
+           styleClass="login-root">
+    <VBox alignment="CENTER_LEFT" maxWidth="340.0" spacing="14.0" styleClass="login-card">
+        <padding>
+            <Insets top="34.0" right="34.0" bottom="34.0" left="34.0"/>
+        </padding>
+
+        <Label text="Create your account" styleClass="app-title" wrapText="true"/>
+        <Label text="Register for an inventory account. New accounts have USER access."
+               styleClass="welcome-text" wrapText="true"/>
+
+        <VBox spacing="7.0">
+            <Label text="Username" styleClass="field-label"/>
+            <TextField fx:id="usernameField"
+                       promptText="3-64 letters, numbers, '.', '_' or '-'"
+                       styleClass="input-field"/>
+        </VBox>
+
+        <VBox spacing="7.0">
+            <Label text="Password" styleClass="field-label"/>
+            <PasswordField fx:id="passwordField"
+                           promptText="At least 8 characters"
+                           styleClass="input-field"/>
+        </VBox>
+
+        <VBox spacing="7.0">
+            <Label text="Confirm password" styleClass="field-label"/>
+            <PasswordField fx:id="confirmPasswordField"
+                           promptText="Re-enter your password"
+                           onAction="#handleRegister"
+                           styleClass="input-field"/>
+        </VBox>
+
+        <Label fx:id="feedbackLabel"
+               minHeight="40.0"
+               wrapText="true"
+               styleClass="feedback-label"/>
+        <Button fx:id="registerButton"
+                text="Register"
+                maxWidth="Infinity"
+                defaultButton="true"
+                onAction="#handleRegister"
+                styleClass="login-button"/>
+        <Button fx:id="backToLoginButton"
+                text="Back to Login"
+                maxWidth="Infinity"
+                onAction="#handleBackToLogin"
+                styleClass="back-button"/>
+    </VBox>
+</StackPane>

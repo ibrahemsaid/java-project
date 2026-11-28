@@ -1,4 +1,4 @@
-package com.inventory;
+package com.inventory.controller;
 
 import com.inventory.dao.CategoryDao;
 import com.inventory.model.Category;
@@ -8,14 +8,16 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
 
+@Tag("database-integration")
 public final class CategoryServiceTest {
-    private static final String ADMIN_ROLE = "ADMIN";
+    private static final AuthenticatedSession ADMIN_SESSION =
+            new AuthenticatedSession(1, "admin", "ADMIN");
 
-    private CategoryServiceTest() {
-    }
-
-    public static void main(String[] args) throws SQLException {
+    @Test
+    void categoryServiceAgainstPreparedDatabase() throws SQLException {
         CategoryService service = new CategoryService(new CategoryDao());
         String uniqueName = "Service test category " + UUID.randomUUID();
         Category category = null;
@@ -28,14 +30,14 @@ public final class CategoryServiceTest {
             System.out.println("PASS: retrieved existing categories.");
 
             category = service.createCategory(
-                    ADMIN_ROLE, new Category("  " + uniqueName + "  "));
+                    ADMIN_SESSION, new Category("  " + uniqueName + "  "));
             require(category.getId() > 0, "Created category ID must be positive.");
             System.out.println("PASS: created a category with a generated ID.");
             require(uniqueName.equals(category.getName()), "Category name was not trimmed.");
             System.out.println("PASS: category name was trimmed.");
 
             duplicateCategory = service.createCategory(
-                    ADMIN_ROLE, new Category(uniqueName + " other"));
+                    ADMIN_SESSION, new Category(uniqueName + " other"));
 
             Optional<Category> byId = service.getCategoryById(category.getId());
             require(byId.isPresent(), "Created category was not found by ID.");
@@ -44,7 +46,7 @@ public final class CategoryServiceTest {
 
             category.setName("\u2003 " + uniqueName + " \u2003");
             require(
-                    service.updateCategory(ADMIN_ROLE, category)
+                    service.updateCategory(ADMIN_SESSION, category)
                             == CategoryService.UpdateResult.UNCHANGED,
                     "Updating with the category's existing name should be unchanged.");
             require(uniqueName.equals(category.getName()), "Updated category name was not trimmed.");
@@ -53,7 +55,7 @@ public final class CategoryServiceTest {
             String updatedName = uniqueName + " updated";
             category.setName("  " + updatedName + "  ");
             require(
-                    service.updateCategory(ADMIN_ROLE, category)
+                    service.updateCategory(ADMIN_SESSION, category)
                             == CategoryService.UpdateResult.UPDATED,
                     "Updating the category name failed.");
             require(updatedName.equals(category.getName()), "New category name was not trimmed.");
@@ -64,50 +66,50 @@ public final class CategoryServiceTest {
 
             expectExact(
                     IllegalArgumentException.class,
-                    () -> service.createCategory(ADMIN_ROLE, new Category(null)),
+                    () -> service.createCategory(ADMIN_SESSION, new Category(null)),
                     "reject null category name");
             expectExact(
                     IllegalArgumentException.class,
-                    () -> service.createCategory(ADMIN_ROLE, new Category("   ")),
+                    () -> service.createCategory(ADMIN_SESSION, new Category("   ")),
                     "reject blank category name");
             expectExact(
                     IllegalArgumentException.class,
                     () -> service.createCategory(
-                            ADMIN_ROLE, new Category(" " + updatedName + " ")),
+                            ADMIN_SESSION, new Category(" " + updatedName + " ")),
                     "reject duplicate category name");
             expectExact(
                     IllegalArgumentException.class,
                     () -> service.createCategory(
-                            ADMIN_ROLE, new Category("x".repeat(101))),
+                            ADMIN_SESSION, new Category("x".repeat(101))),
                     "reject a category name longer than 100 characters");
             long categoryId = category.getId();
             String duplicateName = duplicateCategory.getName();
             expectExact(
                     IllegalArgumentException.class,
                     () -> service.updateCategory(
-                            ADMIN_ROLE,
+                            ADMIN_SESSION,
                             new Category(categoryId, duplicateName)),
                     "reject updating to another category's name");
 
             expectExact(
                     IllegalStateException.class,
                     () -> service.updateCategory(
-                            ADMIN_ROLE, new Category(Long.MAX_VALUE, "Missing category")),
+                            ADMIN_SESSION, new Category(Long.MAX_VALUE, "Missing category")),
                     "reject updating a nonexistent category");
             expectExact(
                     IllegalStateException.class,
-                    () -> service.deleteCategory(ADMIN_ROLE, Long.MAX_VALUE),
+                    () -> service.deleteCategory(ADMIN_SESSION, Long.MAX_VALUE),
                     "reject deleting a nonexistent category");
 
             require(
-                    service.deleteCategory(ADMIN_ROLE, category.getId()),
+                    service.deleteCategory(ADMIN_SESSION, category.getId()),
                     "Deleting the temporary category failed.");
             System.out.println("PASS: deleted the temporary category.");
             require(service.getCategoryById(category.getId()).isEmpty(),
                     "Deleted category is still present.");
             System.out.println("PASS: deleted category is no longer retrievable.");
             require(
-                    service.deleteCategory(ADMIN_ROLE, duplicateCategory.getId()),
+                    service.deleteCategory(ADMIN_SESSION, duplicateCategory.getId()),
                     "Deleting the duplicate-check category failed.");
             duplicateCategory = null;
         } catch (SQLException | RuntimeException | Error exception) {
@@ -159,7 +161,7 @@ public final class CategoryServiceTest {
 
         try {
             if (service.getCategoryById(category.getId()).isPresent()) {
-                service.deleteCategory(ADMIN_ROLE, category.getId());
+                service.deleteCategory(ADMIN_SESSION, category.getId());
                 System.out.println("CLEANUP: deleted the temporary category.");
             }
         } catch (SQLException | RuntimeException | Error cleanupException) {

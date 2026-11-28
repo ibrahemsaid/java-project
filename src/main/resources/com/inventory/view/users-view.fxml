@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<?import javafx.geometry.Insets?>
+<?import javafx.scene.control.ComboBox?>
+<?import javafx.scene.control.Label?>
+<?import javafx.scene.control.TableColumn?>
+<?import javafx.scene.control.TableView?>
+<?import javafx.scene.control.TextField?>
+<?import javafx.scene.layout.HBox?>
+<?import javafx.scene.layout.VBox?>
+<?import com.inventory.util.PaginationComponent?>
+
+<VBox xmlns:fx="http://javafx.com/fxml/1"
+      fx:controller="com.inventory.controller.UserController"
+      spacing="18.0"
+      styleClass="user-page">
+    <padding>
+        <Insets top="4.0" right="0.0" bottom="4.0" left="0.0"/>
+    </padding>
+    <Label text="Users" styleClass="page-title"/>
+
+    <HBox spacing="10.0" styleClass="user-toolbar">
+        <TextField fx:id="searchField"
+                   promptText="Search username"
+                   prefWidth="260.0"/>
+        <ComboBox fx:id="roleFilter" prefWidth="140.0"/>
+    </HBox>
+
+    <TableView fx:id="userTable"
+               VBox.vgrow="ALWAYS"
+               styleClass="category-table"
+               prefHeight="320.0">
+        <columns>
+            <TableColumn fx:id="idColumn" text="ID" prefWidth="80.0"/>
+            <TableColumn fx:id="usernameColumn" text="Username" prefWidth="180.0"/>
+            <TableColumn fx:id="roleColumn" text="Role" prefWidth="100.0"/>
+            <TableColumn fx:id="createdColumn" text="Created" prefWidth="180.0"/>
+        </columns>
+        <placeholder>
+            <Label text="No users found."/>
+        </placeholder>
+    </TableView>
+
+    <HBox alignment="CENTER_LEFT">
+        <Label fx:id="statusLabel" styleClass="category-status" HBox.hgrow="ALWAYS"/>
+        <PaginationComponent fx:id="pagination"/>
+    </HBox>
+
+    <VBox spacing="8.0" styleClass="sales-panel">
+        <Label text="Selected user details" styleClass="sales-section-title"/>
+        <HBox spacing="12.0">
+            <Label text="ID:"/>
+            <Label fx:id="selectedIdLabel" text="—"/>
+            <Label text="Username:"/>
+            <Label fx:id="selectedUsernameLabel" text="—"/>
+            <Label text="Role:"/>
+            <Label fx:id="selectedRoleLabel" text="—"/>
+            <Label text="Created:"/>
+            <Label fx:id="selectedCreatedLabel" text="—"/>
+        </HBox>
+    </VBox>
+</VBox>

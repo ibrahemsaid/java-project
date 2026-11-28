@@ -1,6 +1,8 @@
 package com.inventory.service;
 
+import com.inventory.controller.AuthenticatedSession;
 import com.inventory.dao.CategoryDao;
+import com.inventory.dao.CategoryPageResult;
 import com.inventory.model.Category;
 
 import java.sql.SQLException;
@@ -9,7 +11,6 @@ import java.util.Objects;
 import java.util.Optional;
 
 public class CategoryService {
-    private static final String ADMIN_ROLE = "ADMIN";
     private static final int DUPLICATE_KEY_ERROR_CODE = 1062;
     private static final int REFERENCED_ROW_ERROR_CODE = 1451;
     private static final int MAX_NAME_LENGTH = 100;
@@ -24,13 +25,27 @@ public class CategoryService {
         return categoryDao.findAll();
     }
 
+    public CategoryPageResult getCategoriesPage(String query, int page, int pageSize)
+            throws SQLException {
+        return getCategoriesPage(query, page, pageSize, null, null);
+    }
+
+    public CategoryPageResult getCategoriesPage(
+            String query,
+            int page,
+            int pageSize,
+            CategoryDao.SortField sortField,
+            CategoryDao.SortDirection sortDirection) throws SQLException {
+        return categoryDao.findPage(query, page, pageSize, sortField, sortDirection);
+    }
+
     public Optional<Category> getCategoryById(long id) throws SQLException {
         return categoryDao.findById(id);
     }
 
-    public Category createCategory(String authenticatedRole, Category category)
+    public Category createCategory(AuthenticatedSession session, Category category)
             throws SQLException {
-        requireAdmin(authenticatedRole);
+        requireAdmin(session);
         if (category == null) {
             throw new IllegalArgumentException("Category must not be null.");
         }
@@ -47,9 +62,9 @@ public class CategoryService {
         }
     }
 
-    public UpdateResult updateCategory(String authenticatedRole, Category category)
+    public UpdateResult updateCategory(AuthenticatedSession session, Category category)
             throws SQLException {
-        requireAdmin(authenticatedRole);
+        requireAdmin(session);
         if (category == null) {
             throw new IllegalArgumentException("Category must not be null.");
         }
@@ -88,8 +103,8 @@ public class CategoryService {
         }
     }
 
-    public boolean deleteCategory(String authenticatedRole, long id) throws SQLException {
-        requireAdmin(authenticatedRole);
+    public boolean deleteCategory(AuthenticatedSession session, long id) throws SQLException {
+        requireAdmin(session);
         if (id <= 0) {
             throw new IllegalArgumentException("Category ID must be positive.");
         }
@@ -132,8 +147,11 @@ public class CategoryService {
         }
     }
 
-    private void requireAdmin(String authenticatedRole) {
-        if (!ADMIN_ROLE.equals(authenticatedRole)) {
+    private void requireAdmin(AuthenticatedSession session) {
+        if (session == null) {
+            throw new SecurityException("An authenticated session is required.");
+        }
+        if (!session.isAdmin()) {
             throw new SecurityException("Only Admin users can manage categories.");
         }
     }

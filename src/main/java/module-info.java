@@ -6,4 +6,5 @@ module com.inventory.inventorymanagement {
 
     exports com.inventory;
     opens com.inventory.controller to javafx.fxml;
+    opens com.inventory.util to javafx.fxml;
 }

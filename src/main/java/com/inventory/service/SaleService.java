@@ -1,5 +1,6 @@
 package com.inventory.service;
 
+import com.inventory.controller.AuthenticatedSession;
 import com.inventory.dao.ProductDao;
 import com.inventory.dao.SaleDao;
 import com.inventory.dao.SaleItemDao;
@@ -7,8 +8,6 @@ import com.inventory.dao.StockMovementDao;
 import com.inventory.model.Product;
 import com.inventory.model.Sale;
 import com.inventory.model.SaleItem;
-import com.inventory.model.StockMovement;
-import com.inventory.model.StockMovementType;
 import com.inventory.util.DatabaseConnection;
 
 import java.math.BigDecimal;
@@ -34,7 +33,7 @@ public class SaleService {
     private final ProductDao productDao;
     private final SaleDao saleDao;
     private final SaleItemDao saleItemDao;
-    private final StockMovementDao stockMovementDao;
+    private final StockMovementService stockMovementService;
     private final ConnectionProvider connectionProvider;
 
     public SaleService(
@@ -59,18 +58,40 @@ public class SaleService {
         this.productDao = Objects.requireNonNull(productDao, "ProductDao must not be null.");
         this.saleDao = Objects.requireNonNull(saleDao, "SaleDao must not be null.");
         this.saleItemDao = Objects.requireNonNull(saleItemDao, "SaleItemDao must not be null.");
-        this.stockMovementDao =
-                Objects.requireNonNull(stockMovementDao, "StockMovementDao must not be null.");
+        this.stockMovementService = new StockMovementService(
+                this.productDao,
+                Objects.requireNonNull(stockMovementDao, "StockMovementDao must not be null."));
         this.connectionProvider =
                 Objects.requireNonNull(connectionProvider, "Connection provider must not be null.");
     }
 
-    public Sale createSale(
-            long authenticatedUserId,
-            Collection<RequestedSaleItem> requestedItems) throws SQLException {
-        if (authenticatedUserId <= 0) {
-            throw new IllegalArgumentException("Authenticated user ID must be positive.");
+    public List<Sale> getSales(AuthenticatedSession session) throws SQLException {
+        requireValidSession(session);
+        return saleDao.findVisibleTo(session);
+    }
+
+    public Optional<Sale> getSaleById(long saleId, AuthenticatedSession session)
+            throws SQLException {
+        requireValidSession(session);
+        if (saleId <= 0) {
+            throw new IllegalArgumentException("Sale ID must be positive.");
         }
+        return saleDao.findById(saleId, session);
+    }
+
+    public List<SaleItem> getSaleItems(long saleId, AuthenticatedSession session)
+            throws SQLException {
+        requireValidSession(session);
+        if (saleId <= 0) {
+            throw new IllegalArgumentException("Sale ID must be positive.");
+        }
+        return saleItemDao.findBySaleId(saleId, session);
+    }
+
+    public Sale createSale(
+            AuthenticatedSession session,
+            Collection<RequestedSaleItem> requestedItems) throws SQLException {
+        long authenticatedUserId = requireValidSession(session);
 
         TreeMap<Long, RequestedSaleItem> itemsByProductId =
                 validateAndSortItems(requestedItems);
@@ -120,16 +141,14 @@ public class SaleService {
                                             + " could not be updated.");
                         }
 
-                        StockMovement movement = new StockMovement(
+                        stockMovementService.recordSaleMovement(
+                                session,
+                                sale.getId(),
                                 line.product().getId(),
-                                authenticatedUserId,
-                                StockMovementType.SALE,
-                                quantityChange,
+                                line.requestedItem().quantity(),
                                 line.quantityBefore(),
                                 line.quantityAfter(),
-                                "Sale " + sale.getId(),
-                                sale.getId());
-                        stockMovementDao.save(movement, connection);
+                                connection);
                     }
 
                     connection.commit();
@@ -174,6 +193,18 @@ public class SaleService {
             }
             throw exception;
         }
+    }
+
+    private long requireValidSession(AuthenticatedSession session) {
+        if (session == null) {
+            throw new SecurityException("An authenticated session is required.");
+        }
+        long userId = session.getUserId();
+        String role = session.getRole();
+        if (userId <= 0 || (!"USER".equals(role) && !"ADMIN".equals(role))) {
+            throw new SecurityException("The authenticated session is invalid.");
+        }
+        return userId;
     }
 
     private TreeMap<Long, RequestedSaleItem> validateAndSortItems(

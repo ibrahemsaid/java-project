@@ -1,4 +1,4 @@
-package com.inventory;
+package com.inventory.controller;
 
 import com.inventory.dao.CategoryDao;
 import com.inventory.dao.ProductDao;
@@ -8,6 +8,7 @@ import com.inventory.model.Product;
 import com.inventory.model.StockMovement;
 import com.inventory.model.StockMovementType;
 import com.inventory.service.ProductService;
+import com.inventory.service.StockMovementService;
 import com.inventory.util.DatabaseConnection;
 
 import java.math.BigDecimal;
@@ -19,17 +20,22 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
 
+@Tag("database-integration")
 public final class ProductServiceTest {
-    private ProductServiceTest() {
-    }
-
-    public static void main(String[] args) throws SQLException {
+    @Test
+    void verifiesProductServiceAgainstPreparedDatabase() throws SQLException {
         CategoryDao categoryDao = new CategoryDao();
         ProductDao productDao = new ProductDao();
         StockMovementDao stockMovementDao = new StockMovementDao();
         ProductService service = new ProductService(productDao, categoryDao, stockMovementDao);
+        StockMovementService movementService =
+                new StockMovementService(productDao, stockMovementDao);
         long authenticatedUserId = findExistingUserId();
+        AuthenticatedSession session =
+                new AuthenticatedSession(authenticatedUserId, "integration-admin", "ADMIN");
         List<Category> categories = categoryDao.findAll();
         require(!categories.isEmpty(), "Expected an existing category for the product.");
         long categoryId = categories.get(0).getId();
@@ -55,25 +61,27 @@ public final class ProductServiceTest {
         Throwable testFailure = null;
 
         try {
-            service.createProduct(product, authenticatedUserId);
+            service.createProduct(session, product);
             require(product.getId() > 0, "Created product ID must be positive.");
             System.out.println("PASS: created a product with a generated ID.");
             require(productName.equals(product.getName()), "Product name was not trimmed.");
             require(productCode.equals(product.getCode()), "Product code was not trimmed.");
             System.out.println("PASS: product name and code were trimmed.");
-            requireOpeningReceipt(stockMovementDao, product, authenticatedUserId);
+            requireOpeningReceipt(
+                    movementService, session, product, authenticatedUserId);
 
             Product zeroQuantityProduct = product(
                     categoryId, "Zero stock test product " + uniqueSuffix,
                     "ZERO-TEST-" + uniqueSuffix,
                     new BigDecimal("1.00"), new BigDecimal("2.00"), 0, 0);
             testProducts.add(zeroQuantityProduct);
-            service.createProduct(zeroQuantityProduct, authenticatedUserId);
+            service.createProduct(session, zeroQuantityProduct);
             require(
                     productDao.findById(zeroQuantityProduct.getId()).orElseThrow().getQuantity() == 0,
                     "Zero-quantity product was not created with zero stock.");
             require(
-                    stockMovementDao.findByProductId(zeroQuantityProduct.getId()).isEmpty(),
+                    movementService.getMovementsByProductId(
+                            session, zeroQuantityProduct.getId()).isEmpty(),
                     "Creating a zero-quantity product created a stock movement.");
             System.out.println("PASS: zero-quantity product was created without a stock movement.");
 
@@ -84,8 +92,10 @@ public final class ProductServiceTest {
             testProducts.add(failedProduct);
             StockMovementDao failingStockMovementDao = new StockMovementDao() {
                 @Override
-                public StockMovement save(StockMovement movement, Connection connection)
-                        throws SQLException {
+                public StockMovement save(
+                        StockMovement movement,
+                        Connection connection,
+                        StockMovementService.WritePermit permit) throws SQLException {
                     throw new SQLException("Intentional opening movement insert failure.");
                 }
             };
@@ -93,7 +103,7 @@ public final class ProductServiceTest {
                     new ProductService(productDao, categoryDao, failingStockMovementDao);
             long originalFailedProductId = failedProduct.getId();
             try {
-                failingService.createProduct(failedProduct, authenticatedUserId);
+                failingService.createProduct(session, failedProduct);
                 throw new AssertionError("A failed opening movement insert did not fail creation.");
             } catch (SQLException exception) {
                 require(
@@ -133,9 +143,11 @@ public final class ProductServiceTest {
             product.setPurchasePrice(new BigDecimal("11.50"));
             product.setSellingPrice(new BigDecimal("18.40"));
             product.setMinimumStock(7);
-            require(service.updateProduct(product), "Updating the product with its own code failed.");
+            require(service.updateProduct(session, product), "Updating the product with its own code failed.");
             require(productCode.equals(product.getCode()), "Updated product code was not trimmed.");
             System.out.println("PASS: updated the product while retaining its own code.");
+
+            product.setQuantity(25);
 
             Optional<Product> updated = service.getProductById(product.getId());
             require(updated.isPresent(), "Updated product was not found by ID.");
@@ -144,7 +156,7 @@ public final class ProductServiceTest {
 
             product.setQuantity(19);
             try {
-                service.updateProduct(product);
+                service.updateProduct(session, product);
                 throw new AssertionError(
                         "Changing stock quantity through product update was not rejected.");
             } catch (IllegalArgumentException exception) {
@@ -171,105 +183,104 @@ public final class ProductServiceTest {
 
             expectExact(
                     IllegalArgumentException.class,
-                    () -> service.createProduct(product(
+                    () -> service.createProduct(session, product(
                             categoryId, null, "NULL-NAME-" + uniqueSuffix,
-                            new BigDecimal("1.00"), new BigDecimal("2.00"), 1, 0),
-                            authenticatedUserId),
+                            new BigDecimal("1.00"), new BigDecimal("2.00"), 1, 0)
+                            ),
                     "reject null product name");
             expectExact(
                     IllegalArgumentException.class,
-                    () -> service.createProduct(product(
+                    () -> service.createProduct(session, product(
                             categoryId, "   ", "BLANK-NAME-" + uniqueSuffix,
-                            new BigDecimal("1.00"), new BigDecimal("2.00"), 1, 0),
-                            authenticatedUserId),
+                            new BigDecimal("1.00"), new BigDecimal("2.00"), 1, 0)
+                            ),
                     "reject blank product name");
             expectExact(
                     IllegalArgumentException.class,
-                    () -> service.createProduct(product(
+                    () -> service.createProduct(session, product(
                             categoryId, "Valid name", null,
-                            new BigDecimal("1.00"), new BigDecimal("2.00"), 1, 0),
-                            authenticatedUserId),
+                            new BigDecimal("1.00"), new BigDecimal("2.00"), 1, 0)
+                            ),
                     "reject null product code");
             expectExact(
                     IllegalArgumentException.class,
-                    () -> service.createProduct(product(
+                    () -> service.createProduct(session, product(
                             categoryId, "Valid name", "   ",
-                            new BigDecimal("1.00"), new BigDecimal("2.00"), 1, 0),
-                            authenticatedUserId),
+                            new BigDecimal("1.00"), new BigDecimal("2.00"), 1, 0)
+                            ),
                     "reject blank product code");
             expectExact(
                     IllegalArgumentException.class,
-                    () -> service.createProduct(product(
+                    () -> service.createProduct(session, product(
                             categoryId, "Duplicate code", productCode,
-                            new BigDecimal("1.00"), new BigDecimal("2.00"), 1, 0),
-                            authenticatedUserId),
+                            new BigDecimal("1.00"), new BigDecimal("2.00"), 1, 0)
+                            ),
                     "reject duplicate product code");
             expectExact(
                     IllegalArgumentException.class,
-                    () -> service.createProduct(product(
+                    () -> service.createProduct(session, product(
                             categoryId, "Padded duplicate code", "  " + productCode + "  ",
-                            new BigDecimal("1.00"), new BigDecimal("2.00"), 1, 0),
-                            authenticatedUserId),
+                            new BigDecimal("1.00"), new BigDecimal("2.00"), 1, 0)
+                            ),
                     "reject whitespace-padded duplicate product code");
 
             expectExact(
                     IllegalArgumentException.class,
-                    () -> service.createProduct(product(
+                    () -> service.createProduct(session, product(
                             categoryId, "Null purchase price", "NULL-PURCHASE-" + uniqueSuffix,
-                            null, new BigDecimal("2.00"), 1, 0),
-                            authenticatedUserId),
+                            null, new BigDecimal("2.00"), 1, 0)
+                            ),
                     "reject null purchase price");
             expectExact(
                     IllegalArgumentException.class,
-                    () -> service.createProduct(product(
+                    () -> service.createProduct(session, product(
                             categoryId, "Negative purchase price", "NEG-PURCHASE-" + uniqueSuffix,
-                            new BigDecimal("-0.01"), new BigDecimal("2.00"), 1, 0),
-                            authenticatedUserId),
+                            new BigDecimal("-0.01"), new BigDecimal("2.00"), 1, 0)
+                            ),
                     "reject negative purchase price");
             expectExact(
                     IllegalArgumentException.class,
-                    () -> service.createProduct(product(
+                    () -> service.createProduct(session, product(
                             categoryId, "Null selling price", "NULL-SELLING-" + uniqueSuffix,
-                            new BigDecimal("1.00"), null, 1, 0),
-                            authenticatedUserId),
+                            new BigDecimal("1.00"), null, 1, 0)
+                            ),
                     "reject null selling price");
             expectExact(
                     IllegalArgumentException.class,
-                    () -> service.createProduct(product(
+                    () -> service.createProduct(session, product(
                             categoryId, "Negative selling price", "NEG-SELLING-" + uniqueSuffix,
-                            new BigDecimal("1.00"), new BigDecimal("-0.01"), 1, 0),
-                            authenticatedUserId),
+                            new BigDecimal("1.00"), new BigDecimal("-0.01"), 1, 0)
+                            ),
                     "reject negative selling price");
             expectExact(
                     IllegalArgumentException.class,
-                    () -> service.createProduct(product(
+                    () -> service.createProduct(session, product(
                             categoryId, "Negative quantity", "NEG-QUANTITY-" + uniqueSuffix,
-                            new BigDecimal("1.00"), new BigDecimal("2.00"), -1, 0),
-                            authenticatedUserId),
+                            new BigDecimal("1.00"), new BigDecimal("2.00"), -1, 0)
+                            ),
                     "reject negative quantity");
             expectExact(
                     IllegalArgumentException.class,
-                    () -> service.createProduct(product(
+                    () -> service.createProduct(session, product(
                             categoryId, "Negative minimum stock", "NEG-MINIMUM-" + uniqueSuffix,
-                            new BigDecimal("1.00"), new BigDecimal("2.00"), 1, -1),
-                            authenticatedUserId),
+                            new BigDecimal("1.00"), new BigDecimal("2.00"), 1, -1)
+                            ),
                     "reject negative minimum stock");
             expectExact(
                     IllegalArgumentException.class,
-                    () -> service.createProduct(product(
+                    () -> service.createProduct(session, product(
                             Long.MAX_VALUE, "Missing category", "MISSING-CATEGORY-" + uniqueSuffix,
-                            new BigDecimal("1.00"), new BigDecimal("2.00"), 1, 0),
-                            authenticatedUserId),
+                            new BigDecimal("1.00"), new BigDecimal("2.00"), 1, 0)
+                            ),
                     "reject nonexistent category ID");
 
             expectExact(
-                    IllegalArgumentException.class,
+                    SecurityException.class,
                     () -> service.createProduct(
                             product(
                                     categoryId, "Invalid user", "INVALID-USER-" + uniqueSuffix,
-                                    new BigDecimal("1.00"), new BigDecimal("2.00"), 0, 0),
-                            0),
-                    "reject invalid authenticated user ID");
+                                    new BigDecimal("1.00"), new BigDecimal("2.00"), 0, 0)),
+                    "reject unauthenticated product creation");
 
             Product missingProduct = product(
                     categoryId, "Missing product", "MISSING-PRODUCT-" + uniqueSuffix,
@@ -277,15 +288,17 @@ public final class ProductServiceTest {
             missingProduct.setId(Long.MAX_VALUE);
             expectExact(
                     IllegalStateException.class,
-                    () -> service.updateProduct(missingProduct),
+                    () -> service.updateProduct(session, missingProduct),
                     "reject updating a nonexistent product");
             expectExact(
                     IllegalStateException.class,
-                    () -> service.deleteProduct(Long.MAX_VALUE),
+                    () -> service.deleteProduct(session, Long.MAX_VALUE),
                     "reject deleting a nonexistent product");
 
             deleteTestMovements(product.getId());
-            require(service.deleteProduct(product.getId()), "Deleting the temporary product failed.");
+            require(
+                    service.deleteProduct(session, product.getId()),
+                    "Deleting the temporary product failed.");
             System.out.println("PASS: deleted the temporary product.");
             require(service.getProductById(product.getId()).isEmpty(),
                     "Deleted product is still present.");
@@ -296,7 +309,7 @@ public final class ProductServiceTest {
         } finally {
             for (Product testProduct : testProducts) {
                 try {
-                    cleanupTestProduct(testProduct, service);
+                    cleanupTestProduct(testProduct, service, session);
                 } catch (SQLException | RuntimeException | Error cleanupException) {
                     if (testFailure != null) {
                         testFailure.addSuppressed(cleanupException);
@@ -315,7 +328,7 @@ public final class ProductServiceTest {
     }
 
     private static long findExistingUserId() throws SQLException {
-        String sql = "SELECT id FROM users ORDER BY id LIMIT 1";
+        String sql = "SELECT id FROM users WHERE role = 'ADMIN' ORDER BY id LIMIT 1";
         try (Connection connection = DatabaseConnection.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql);
              ResultSet resultSet = statement.executeQuery()) {
@@ -324,15 +337,16 @@ public final class ProductServiceTest {
             }
         }
 
-        throw new SQLException("No existing user is available for product creation tests.");
+        throw new SQLException("No existing ADMIN user is available for product creation tests.");
     }
 
     private static void requireOpeningReceipt(
-            StockMovementDao stockMovementDao,
+            StockMovementService movementService,
+            AuthenticatedSession session,
             Product product,
             long authenticatedUserId) throws SQLException {
         List<StockMovement> movements =
-                stockMovementDao.findByProductId(product.getId());
+                movementService.getMovementsByProductId(session, product.getId());
         require(movements.size() == 1, "Opening stock did not create exactly one movement.");
 
         StockMovement movement = movements.get(0);
@@ -364,7 +378,10 @@ public final class ProductServiceTest {
         }
     }
 
-    private static void cleanupTestProduct(Product product, ProductService service)
+    private static void cleanupTestProduct(
+            Product product,
+            ProductService service,
+            AuthenticatedSession session)
             throws SQLException {
         if (product.getId() <= 0) {
             return;
@@ -372,7 +389,7 @@ public final class ProductServiceTest {
 
         deleteTestMovements(product.getId());
         if (service.getProductById(product.getId()).isPresent()) {
-            service.deleteProduct(product.getId());
+            service.deleteProduct(session, product.getId());
             System.out.println("CLEANUP: deleted temporary product and its stock movements.");
         }
     }

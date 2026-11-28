@@ -1,5 +1,6 @@
 package com.inventory.dao;
 
+import com.inventory.controller.AuthenticatedSession;
 import com.inventory.model.Sale;
 import com.inventory.util.DatabaseConnection;
 
@@ -15,7 +16,16 @@ import java.util.Optional;
 
 public class SaleDao {
     private static final String SELECT_COLUMNS =
-            "SELECT id, user_id, sale_date, total_amount FROM sales";
+            "SELECT sales.id, sales.user_id, sales.sale_date, sales.total_amount FROM sales";
+    private final ConnectionProvider connectionProvider;
+
+    public SaleDao() {
+        this(DatabaseConnection::getConnection);
+    }
+
+    SaleDao(ConnectionProvider connectionProvider) {
+        this.connectionProvider = java.util.Objects.requireNonNull(connectionProvider);
+    }
 
     public Sale save(Sale sale, Connection connection) throws SQLException {
         String sql;
@@ -68,27 +78,43 @@ public class SaleDao {
         return sale;
     }
 
-    public List<Sale> findAll() throws SQLException {
-        String sql = SELECT_COLUMNS + " ORDER BY sale_date DESC, id DESC";
+    public List<Sale> findVisibleTo(AuthenticatedSession session) throws SQLException {
+        long userId = requireValidSession(session);
+        boolean admin = session.isAdmin();
+        String sql = SELECT_COLUMNS
+                + (admin ? "" : " WHERE sales.user_id = ?")
+                + " ORDER BY sales.sale_date DESC, sales.id DESC";
         List<Sale> sales = new ArrayList<>();
 
-        try (Connection connection = DatabaseConnection.getConnection();
-             PreparedStatement statement = connection.prepareStatement(sql);
-             ResultSet resultSet = statement.executeQuery()) {
-            while (resultSet.next()) {
-                sales.add(mapSale(resultSet));
+        try (Connection connection = connectionProvider.open();
+             PreparedStatement statement = connection.prepareStatement(sql)) {
+            if (!admin) {
+                statement.setLong(1, userId);
+            }
+            try (ResultSet resultSet = statement.executeQuery()) {
+                while (resultSet.next()) {
+                    sales.add(mapSale(resultSet));
+                }
             }
         }
 
         return sales;
     }
 
-    public Optional<Sale> findById(long id) throws SQLException {
-        String sql = SELECT_COLUMNS + " WHERE id = ?";
+    public Optional<Sale> findById(long id, AuthenticatedSession session) throws SQLException {
+        long userId = requireValidSession(session);
+        if (id <= 0) {
+            throw new IllegalArgumentException("Sale ID must be positive.");
+        }
+        String sql = SELECT_COLUMNS + " WHERE sales.id = ?"
+                + (session.isAdmin() ? "" : " AND sales.user_id = ?");
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = connectionProvider.open();
              PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setLong(1, id);
+            if (!session.isAdmin()) {
+                statement.setLong(2, userId);
+            }
 
             try (ResultSet resultSet = statement.executeQuery()) {
                 if (resultSet.next()) {
@@ -98,6 +124,23 @@ public class SaleDao {
         }
 
         return Optional.empty();
+    }
+
+    static long requireValidSession(AuthenticatedSession session) {
+        if (session == null) {
+            throw new SecurityException("An authenticated session is required.");
+        }
+        long userId = session.getUserId();
+        String role = session.getRole();
+        if (userId <= 0 || (!"USER".equals(role) && !"ADMIN".equals(role))) {
+            throw new SecurityException("The authenticated session is invalid.");
+        }
+        return userId;
+    }
+
+    @FunctionalInterface
+    interface ConnectionProvider {
+        Connection open() throws SQLException;
     }
 
     private Sale mapSale(ResultSet resultSet) throws SQLException {

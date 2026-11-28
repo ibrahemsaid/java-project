@@ -1,5 +1,6 @@
 package com.inventory.service;
 
+import com.inventory.controller.AuthenticatedSession;
 import com.inventory.dao.ProductDao;
 import com.inventory.dao.SaleDao;
 import com.inventory.dao.SaleItemDao;
@@ -10,6 +11,7 @@ import com.inventory.model.SaleItem;
 import com.inventory.model.StockMovement;
 import com.inventory.model.StockMovementType;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
 import java.sql.Connection;
@@ -19,19 +21,25 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.time.LocalDateTime;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import org.junit.jupiter.api.Test;
 
 public final class SaleServiceTest {
     private static final long USER_ID = 501;
+    private static final AuthenticatedSession USER_SESSION =
+            authenticatedSession(USER_ID, "cashier", "USER");
+    private static final AuthenticatedSession ADMIN_SESSION =
+            authenticatedSession(900, "admin", "ADMIN");
 
-    private SaleServiceTest() {
-    }
-
-    public static void main(String[] args) throws SQLException {
+    @Test
+    void verifiesSaleTransactionsAndAuthorization() throws SQLException {
         testSuccessfulSaleWithMultipleProducts();
+        testSessionScopedInvoiceReads();
+        testInvalidSessionsAreRejectedBeforeDaoAccess();
         testConfirmedPriceChangeRollsBackBeforeWrites();
         testMissingProductRollsBack();
         testInsufficientStockRollsBack();
@@ -55,7 +63,7 @@ public final class SaleServiceTest {
                 product(10, 5));
 
         Sale sale = fixture.service.createSale(
-                USER_ID,
+                USER_SESSION,
                 List.of(
                         requested(20, 2),
                         requested(10, 3)));
@@ -118,14 +126,94 @@ public final class SaleServiceTest {
         StockMovement movement20 = findMovement(fixture.stockMovementDao.savedMovements, 20);
         requireMovement(movement10, sale.getId(), 5, 2, -3);
         requireMovement(movement20, sale.getId(), 8, 6, -2);
+        require(fixture.saleDao.savedSales.get(0).getUserId() == USER_SESSION.getUserId(),
+                "Sale identity did not come from the authenticated session.");
         System.out.println("PASS: successful multi-product sale and movement records.");
+    }
+
+    private static void testSessionScopedInvoiceReads() throws SQLException {
+        Fixture fixture = new Fixture(product(10, 5));
+        Sale ownSale = new Sale(
+                1001, USER_ID, LocalDateTime.of(2026, 11, 1, 10, 0),
+                new BigDecimal("15.00"));
+        Sale otherSale = new Sale(
+                1002, 777, LocalDateTime.of(2026, 11, 2, 10, 0),
+                new BigDecimal("20.00"));
+        fixture.saleDao.savedSales.addAll(List.of(ownSale, otherSale));
+        fixture.saleItemDao.savedItems.addAll(List.of(
+                new SaleItem(1, 1001, 10, "Own snapshot", "OWN-10", 1,
+                        new BigDecimal("15.00"), new BigDecimal("15.00")),
+                new SaleItem(2, 1002, 10, "Other snapshot", "OTHER-10", 1,
+                        new BigDecimal("20.00"), new BigDecimal("20.00"))));
+
+        List<Sale> userSales = fixture.service.getSales(USER_SESSION);
+        require(userSales.size() == 1 && userSales.get(0).getId() == ownSale.getId(),
+                "USER invoice listing included a different user's sale.");
+        require(fixture.service.getSales(ADMIN_SESSION).size() == 2,
+                "ADMIN invoice listing did not include sales from multiple users.");
+        require(fixture.service.getSaleById(ownSale.getId(), USER_SESSION).isPresent(),
+                "USER could not retrieve their own invoice.");
+        require(fixture.service.getSaleById(otherSale.getId(), USER_SESSION).isEmpty(),
+                "USER retrieved another user's invoice by ID.");
+        require(fixture.service.getSaleById(otherSale.getId(), ADMIN_SESSION).isPresent(),
+                "ADMIN could not retrieve another user's invoice.");
+        require(fixture.service.getSaleItems(ownSale.getId(), USER_SESSION).size() == 1
+                        && "Own snapshot".equals(
+                                fixture.service.getSaleItems(
+                                        ownSale.getId(), USER_SESSION).get(0).getProductName()),
+                "USER could not retrieve their own invoice lines.");
+        require(fixture.service.getSaleItems(otherSale.getId(), USER_SESSION).isEmpty(),
+                "USER retrieved another user's invoice lines by sale ID.");
+        require(fixture.service.getSaleItems(otherSale.getId(), ADMIN_SESSION).size() == 1,
+                "ADMIN could not retrieve another user's invoice lines.");
+        System.out.println("PASS: service invoice reads enforce USER ownership and ADMIN access.");
+    }
+
+    private static void testInvalidSessionsAreRejectedBeforeDaoAccess() throws SQLException {
+        Fixture fixture = new Fixture(product(10, 5));
+        AuthenticatedSession invalidSession = invalidSession();
+        List<SaleService.RequestedSaleItem> validItems =
+                List.of(requested(10, 1));
+
+        expectSecurity(
+                () -> fixture.service.getSales(null),
+                "reject invoice listing without a session");
+        expectSecurity(
+                () -> fixture.service.getSaleById(1001, null),
+                "reject invoice lookup without a session");
+        expectSecurity(
+                () -> fixture.service.getSaleItems(1001, null),
+                "reject invoice lines without a session");
+        expectSecurity(
+                () -> fixture.service.createSale(null, validItems),
+                "reject sale creation without a session");
+        expectSecurity(
+                () -> fixture.service.getSales(invalidSession),
+                "reject invoice listing with an invalid session");
+        expectSecurity(
+                () -> fixture.service.getSaleById(1001, invalidSession),
+                "reject invoice lookup with an invalid session");
+        expectSecurity(
+                () -> fixture.service.getSaleItems(1001, invalidSession),
+                "reject invoice lines with an invalid session");
+        expectSecurity(
+                () -> fixture.service.createSale(invalidSession, validItems),
+                "reject sale creation with an invalid session");
+
+        require(fixture.saleDao.retrievalCalls == 0,
+                "An invalid session reached SaleDao.");
+        require(fixture.saleItemDao.retrievalCalls == 0,
+                "An invalid session reached SaleItemDao.");
+        require(fixture.connection.openCount == 0,
+                "An invalid session opened a transaction connection.");
+        System.out.println("PASS: null and invalid sessions are rejected before DAO access.");
     }
 
     private static void testInsufficientStockRollsBack() throws SQLException {
         Fixture fixture = new Fixture(product(10, 1));
 
         expectIllegalArgument(
-                () -> fixture.service.createSale(USER_ID, List.of(requested(10, 2))),
+                () -> fixture.service.createSale(USER_SESSION, List.of(requested(10, 2))),
                 "reject insufficient stock");
 
         require(fixture.connection.openCount == 1, "Insufficient-stock check opened wrong connections.");
@@ -144,7 +232,7 @@ public final class SaleServiceTest {
 
         try {
             fixture.service.createSale(
-                    USER_ID,
+                    USER_SESSION,
                     List.of(requested(10, 1), requested(20, 1)));
             throw new AssertionError("A changed confirmed selling price was accepted.");
         } catch (SaleService.PriceChangedException exception) {
@@ -178,7 +266,7 @@ public final class SaleServiceTest {
 
         expectIllegalArgument(
                 () -> fixture.service.createSale(
-                        USER_ID, List.of(requested(99, 1))),
+                        USER_SESSION, List.of(requested(99, 1))),
                 "reject a nonexistent product");
 
         require(fixture.connection.rollbackCount == 1,
@@ -194,32 +282,32 @@ public final class SaleServiceTest {
         Fixture fixture = new Fixture(product(10, 5));
         List<SaleService.RequestedSaleItem> valid = List.of(requested(10, 1));
 
+        expectSecurity(
+                () -> fixture.service.createSale(null, valid),
+                "reject missing authenticated session");
         expectIllegalArgument(
-                () -> fixture.service.createSale(0, valid),
-                "reject invalid authenticated user ID");
-        expectIllegalArgument(
-                () -> fixture.service.createSale(USER_ID, List.of()),
+                () -> fixture.service.createSale(USER_SESSION, List.of()),
                 "reject an empty sale");
         expectIllegalArgument(
                 () -> fixture.service.createSale(
-                        USER_ID, List.of(requested(0, 1))),
+                        USER_SESSION, List.of(requested(0, 1))),
                 "reject an invalid product ID");
         expectIllegalArgument(
                 () -> fixture.service.createSale(
-                        USER_ID, List.of(requested(10, 0))),
+                        USER_SESSION, List.of(requested(10, 0))),
                 "reject a nonpositive quantity");
         expectIllegalArgument(
                 () -> fixture.service.createSale(
-                        USER_ID,
+                        USER_SESSION,
                         List.of(new SaleService.RequestedSaleItem(10, 1, null))),
                 "reject a missing confirmed price");
         expectIllegalArgument(
                 () -> fixture.service.createSale(
-                        USER_ID,
+                        USER_SESSION,
                         List.of(requested(10, 1), requested(10, 2))),
                 "reject duplicate product IDs");
         expectIllegalArgument(
-                () -> fixture.service.createSale(USER_ID, null),
+                () -> fixture.service.createSale(USER_SESSION, null),
                 "reject a null item collection");
 
         require(fixture.connection.openCount == 0,
@@ -268,7 +356,7 @@ public final class SaleServiceTest {
             String expectedMessage) throws SQLException {
         Fixture fixture = new Fixture(product);
         expectIllegalArgumentContaining(
-                () -> fixture.service.createSale(USER_ID, List.of(requested(10, 1))),
+                () -> fixture.service.createSale(USER_SESSION, List.of(requested(10, 1))),
                 expectedMessage);
 
         require(fixture.connection.rollbackCount == 1,
@@ -287,7 +375,7 @@ public final class SaleServiceTest {
             Product product) throws SQLException {
         Fixture fixture = new Fixture(product);
         expectIllegalArgument(
-                () -> fixture.service.createSale(USER_ID, List.of(requested(10, 1))),
+                () -> fixture.service.createSale(USER_SESSION, List.of(requested(10, 1))),
                 "reject an invalid product selling price");
 
         require(fixture.connection.rollbackCount == 1,
@@ -308,7 +396,7 @@ public final class SaleServiceTest {
 
         expectSqlFailure(
                 () -> fixture.service.createSale(
-                        USER_ID,
+                        USER_SESSION,
                         List.of(requested(10, 1), requested(20, 1))),
                 "sale item insert failed");
 
@@ -331,7 +419,7 @@ public final class SaleServiceTest {
 
         expectSqlFailure(
                 () -> fixture.service.createSale(
-                        USER_ID, List.of(requested(10, 2))),
+                        USER_SESSION, List.of(requested(10, 2))),
                 "movement insert failed");
 
         require(fixture.connection.rollbackCount == 1, "Movement failure did not roll back.");
@@ -348,7 +436,7 @@ public final class SaleServiceTest {
         fixture.productDao.forceZeroUpdateCount = true;
 
         try {
-            fixture.service.createSale(USER_ID, List.of(requested(10, 1)));
+            fixture.service.createSale(USER_SESSION, List.of(requested(10, 1)));
             throw new AssertionError("A stock update affecting zero rows was accepted.");
         } catch (IllegalStateException exception) {
             require(
@@ -375,7 +463,7 @@ public final class SaleServiceTest {
         fixture.connection.rollbackFailure = new SQLException("rollback failed");
 
         try {
-            fixture.service.createSale(USER_ID, List.of(requested(10, 1)));
+            fixture.service.createSale(USER_SESSION, List.of(requested(10, 1)));
             throw new AssertionError("Expected sale item insert failure.");
         } catch (SQLException exception) {
             require(
@@ -400,7 +488,7 @@ public final class SaleServiceTest {
                 new SQLException("auto-commit restoration failed");
 
         try {
-            fixture.service.createSale(USER_ID, List.of(requested(10, 1)));
+            fixture.service.createSale(USER_SESSION, List.of(requested(10, 1)));
             throw new AssertionError("Expected sale item insert failure.");
         } catch (SQLException exception) {
             require(
@@ -428,7 +516,7 @@ public final class SaleServiceTest {
 
         Sale sale;
         try {
-            sale = fixture.service.createSale(USER_ID, List.of(requested(10, 1)));
+            sale = fixture.service.createSale(USER_SESSION, List.of(requested(10, 1)));
         } finally {
             logger.removeHandler(logHandler);
         }
@@ -453,7 +541,7 @@ public final class SaleServiceTest {
 
         Sale sale;
         try {
-            sale = fixture.service.createSale(USER_ID, List.of(requested(10, 1)));
+            sale = fixture.service.createSale(USER_SESSION, List.of(requested(10, 1)));
         } finally {
             logger.removeHandler(logHandler);
         }
@@ -537,6 +625,41 @@ public final class SaleServiceTest {
                 productId, quantity, new BigDecimal("5.00"));
     }
 
+    private static AuthenticatedSession authenticatedSession(
+            long userId, String username, String role) {
+        try {
+            var constructor = AuthenticatedSession.class.getDeclaredConstructor(
+                    long.class, String.class, String.class);
+            constructor.setAccessible(true);
+            return constructor.newInstance(userId, username, role);
+        } catch (ReflectiveOperationException exception) {
+            throw new AssertionError("Could not create an authenticated test session.", exception);
+        }
+    }
+
+    private static AuthenticatedSession invalidSession() {
+        AuthenticatedSession session = authenticatedSession(501, "invalid", "USER");
+        try {
+            Field userId = AuthenticatedSession.class.getDeclaredField("userId");
+            userId.setAccessible(true);
+            userId.setLong(session, 0);
+            return session;
+        } catch (ReflectiveOperationException exception) {
+            throw new AssertionError("Could not construct an invalid test session.", exception);
+        }
+    }
+
+    private static void expectSecurity(CheckedOperation operation, String checkName)
+            throws SQLException {
+        try {
+            operation.run();
+        } catch (SecurityException exception) {
+            System.out.println("PASS: " + checkName + ".");
+            return;
+        }
+        throw new AssertionError(checkName + " was not rejected.");
+    }
+
     private static void expectIllegalArgument(
             CheckedOperation operation,
             String checkName) throws SQLException {
@@ -590,7 +713,7 @@ public final class SaleServiceTest {
         private final Map<Long, Product> products = new HashMap<>();
         private final FakeProductDao productDao = new FakeProductDao(products, connection);
         private final FakeSaleDao saleDao = new FakeSaleDao(connection);
-        private final FakeSaleItemDao saleItemDao = new FakeSaleItemDao(connection);
+        private final FakeSaleItemDao saleItemDao = new FakeSaleItemDao(connection, saleDao);
         private final FakeStockMovementDao stockMovementDao =
                 new FakeStockMovementDao(connection);
         private final SaleService service = new SaleService(
@@ -658,6 +781,7 @@ public final class SaleServiceTest {
         private final TestConnection connection;
         private final List<Sale> savedSales = new ArrayList<>();
         private boolean connectionsMatch = true;
+        private int retrievalCalls;
 
         private FakeSaleDao(TestConnection connection) {
             this.connection = connection;
@@ -671,18 +795,38 @@ public final class SaleServiceTest {
             savedSales.add(sale);
             return sale;
         }
+
+        @Override
+        public List<Sale> findVisibleTo(AuthenticatedSession session) {
+            retrievalCalls++;
+            return savedSales.stream()
+                    .filter(sale -> session.isAdmin() || sale.getUserId() == session.getUserId())
+                    .toList();
+        }
+
+        @Override
+        public Optional<Sale> findById(long id, AuthenticatedSession session) {
+            retrievalCalls++;
+            return savedSales.stream()
+                    .filter(sale -> sale.getId() == id)
+                    .filter(sale -> session.isAdmin() || sale.getUserId() == session.getUserId())
+                    .findFirst();
+        }
     }
 
     private static final class FakeSaleItemDao extends SaleItemDao {
         private final TestConnection connection;
+        private final FakeSaleDao saleDao;
         private final List<SaleItem> savedItems = new ArrayList<>();
         private boolean connectionsMatch = true;
         private int failOnSaveNumber;
         private int saveCount;
+        private int retrievalCalls;
         private SQLException failure;
 
-        private FakeSaleItemDao(TestConnection connection) {
+        private FakeSaleItemDao(TestConnection connection, FakeSaleDao saleDao) {
             this.connection = connection;
+            this.saleDao = saleDao;
             connection.addRollbackAction(savedItems::clear);
         }
 
@@ -700,6 +844,17 @@ public final class SaleServiceTest {
             savedItems.add(item);
             return item;
         }
+
+        @Override
+        public List<SaleItem> findBySaleId(long saleId, AuthenticatedSession session) {
+            retrievalCalls++;
+            if (saleDao.findById(saleId, session).isEmpty()) {
+                return List.of();
+            }
+            return savedItems.stream()
+                    .filter(item -> item.getSaleId() == saleId)
+                    .toList();
+        }
     }
 
     private static final class FakeStockMovementDao extends StockMovementDao {
@@ -714,8 +869,10 @@ public final class SaleServiceTest {
         }
 
         @Override
-        public StockMovement save(StockMovement movement, Connection suppliedConnection)
-                throws SQLException {
+        public StockMovement save(
+                StockMovement movement,
+                Connection suppliedConnection,
+                StockMovementService.WritePermit permit) throws SQLException {
             connectionsMatch &= suppliedConnection == connection.connection;
             if (failure != null) {
                 throw failure;

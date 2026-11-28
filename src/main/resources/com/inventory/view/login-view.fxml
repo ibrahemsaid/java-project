@@ -4,7 +4,9 @@
 <?import javafx.scene.control.Button?>
 <?import javafx.scene.control.Label?>
 <?import javafx.scene.control.PasswordField?>
+<?import javafx.scene.control.Hyperlink?>
 <?import javafx.scene.control.TextField?>
+<?import javafx.scene.layout.HBox?>
 <?import javafx.scene.layout.StackPane?>
 <?import javafx.scene.layout.VBox?>
 
@@ -50,5 +52,12 @@
                 defaultButton="true"
                 onAction="#handleLogin"
                 styleClass="login-button"/>
+        <HBox alignment="CENTER" spacing="5.0">
+            <Label text="Don't have an account?" styleClass="register-prompt"/>
+            <Hyperlink fx:id="registerLink"
+                       text="Register"
+                       onAction="#handleRegisterNavigation"
+                       styleClass="register-link"/>
+        </HBox>
     </VBox>
 </StackPane>

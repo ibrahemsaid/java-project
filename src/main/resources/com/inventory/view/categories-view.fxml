@@ -5,8 +5,10 @@
 <?import javafx.scene.control.Label?>
 <?import javafx.scene.control.TableColumn?>
 <?import javafx.scene.control.TableView?>
+<?import javafx.scene.control.TextField?>
 <?import javafx.scene.layout.HBox?>
 <?import javafx.scene.layout.VBox?>
+<?import com.inventory.util.PaginationComponent?>
 
 <VBox xmlns:fx="http://javafx.com/fxml/1"
       fx:controller="com.inventory.controller.CategoryController"
@@ -37,6 +39,13 @@
                 styleClass="category-secondary-button"/>
     </HBox>
 
+    <HBox alignment="CENTER_LEFT" spacing="10.0">
+        <Label text="Search categories"/>
+        <TextField fx:id="categorySearchField"
+                   promptText="Name or exact ID"
+                   prefWidth="300.0"/>
+    </HBox>
+
     <TableView fx:id="categoryTable"
                VBox.vgrow="ALWAYS"
                styleClass="category-table">
@@ -51,9 +60,12 @@
                          sortable="true"/>
         </columns>
         <placeholder>
-            <Label text="No categories found."/>
+            <Label fx:id="emptyStateLabel" text="No categories found."/>
         </placeholder>
     </TableView>
 
-    <Label fx:id="statusLabel" styleClass="category-status"/>
+    <HBox alignment="CENTER_LEFT" spacing="10.0">
+        <Label fx:id="statusLabel" styleClass="category-status" HBox.hgrow="ALWAYS"/>
+        <PaginationComponent fx:id="pagination"/>
+    </HBox>
 </VBox>

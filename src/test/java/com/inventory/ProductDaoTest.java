@@ -10,12 +10,13 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
 
+@Tag("database-integration")
 public final class ProductDaoTest {
-    private ProductDaoTest() {
-    }
-
-    public static void main(String[] args) throws SQLException {
+    @Test
+    void productDaoCrudAgainstPreparedDatabase() throws SQLException {
         CategoryDao categoryDao = new CategoryDao();
         ProductDao productDao = new ProductDao();
         List<Category> categories = categoryDao.findAll();
