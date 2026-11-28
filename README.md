@@ -51,8 +51,11 @@ Prerequisites: Git, a Java 21 JDK, and MySQL Server 8.4 with the `mysql`
 command-line client available on `PATH`. Run the following commands from the
 project root.
 
+### Database setup
+
 1. Create the database and tables from **Command Prompt (`cmd.exe`)** using a
-   MySQL account with permission to create databases and tables:
+   MySQL account with permission to create databases and tables. The canonical
+   schema is [`database/schema.sql`](database/schema.sql):
 
    ```cmd
    mysql -u YOUR_MYSQL_USER -p < database/schema.sql
@@ -79,6 +82,8 @@ project root.
    Set `db.url`, `db.username`, and `db.password` in `config\db.properties` to
    match your local MySQL setup. Keep your credentials private; do not commit
    this local file.
+
+### Build and launch
 
 4. Compile the project:
 
